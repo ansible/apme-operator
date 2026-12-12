@@ -71,6 +71,9 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	d := resolve.From(cr)
+	if err := resolve.ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
+		return r.fail(ctx, cr, d, err)
+	}
 	leftoverPG, err := r.ensureAll(ctx, cr, d)
 	if err != nil {
 		return r.fail(ctx, cr, d, err)
