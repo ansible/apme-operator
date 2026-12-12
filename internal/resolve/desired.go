@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -15,6 +16,51 @@ const (
 	pluginPortMin int32 = 50100
 	pluginPortMax int32 = 50199
 )
+
+// APMEAllowedRegistriesEnv is the env var for optional image registry allowlist (comma-separated, e.g. "quay.io/ansible,registry.redhat.io").
+const APMEAllowedRegistriesEnv = "APME_ALLOWED_REGISTRIES"
+
+// ValidateImages returns an error if any image registry is not in the allowlist.
+// When APME_ALLOWED_REGISTRIES is empty/unset, all images are allowed (backwards compatible).
+func ValidateImages(registry, postgresImage, abbenayImage string, plugins []ResolvedPlugin) error {
+	allow := strings.TrimSpace(os.Getenv(APMEAllowedRegistriesEnv))
+	if allow == "" {
+		return nil
+	}
+	allowed := strings.Split(allow, ",")
+	for i := range allowed {
+		allowed[i] = strings.TrimSpace(strings.TrimSuffix(allowed[i], "/"))
+	}
+	check := func(img, field string) error {
+		if strings.TrimSpace(img) == "" {
+			return nil
+		}
+		for _, a := range allowed {
+			if a == "" {
+				continue
+			}
+			if img == a || strings.HasPrefix(img, a+"/") {
+				return nil
+			}
+		}
+		return fmt.Errorf("image %q for %s not in allowlist %s (from %s)", img, field, allow, APMEAllowedRegistriesEnv)
+	}
+	if err := check(registry, "spec.image.registry"); err != nil {
+		return err
+	}
+	if err := check(postgresImage, "spec.database.postgres.image"); err != nil {
+		return err
+	}
+	if err := check(abbenayImage, "spec.abbenay.image"); err != nil {
+		return err
+	}
+	for _, p := range plugins {
+		if err := check(p.Image, fmt.Sprintf("spec.plugins[%s].image", p.Name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // ResolvedPlugin is one third-party Plugin sidecar with an assigned port.
 type ResolvedPlugin struct {
