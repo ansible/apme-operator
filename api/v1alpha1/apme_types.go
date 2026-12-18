@@ -24,7 +24,7 @@ import (
 
 const (
 	// DefaultVersion is the APME image tag shipped with this operator.
-	DefaultVersion = "2026.8.10"
+	DefaultVersion = "2026.12.1"
 	// DefaultRegistry is the default pull registry for APME images.
 	DefaultRegistry = "quay.io/ansible"
 	// DefaultAbbenayImage is the Abbenay sidecar image when AI is enabled.
@@ -54,7 +54,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.plugins) || self.plugins.map(p, p.name).size() == self.plugins.map(p, p.name).distinct().size()", message="plugins[].name must be unique"
 // +kubebuilder:validation:XValidation:rule="!has(self.plugins) || self.plugins.filter(p, has(p.port) && p.port != 0).map(p, p.port).size() == self.plugins.filter(p, has(p.port) && p.port != 0).map(p, p.port).distinct().size()", message="plugins[].port must be unique when set"
 type ApmeSpec struct {
-	// Version is the APME image tag (without a leading v). Defaults to 2026.8.10.
+	// Version is the APME image tag (without a leading v). Defaults to 2026.12.1.
 	// +optional
 	Version string `json:"version,omitempty"`
 
