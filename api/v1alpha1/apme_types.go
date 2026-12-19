@@ -114,10 +114,11 @@ type ApmeSpec struct {
 
 // ImageSpec is the shared APME image pull configuration.
 type ImageSpec struct {
-	// Registry defaults to quay.io/ansible. Images are {registry}/apme-{name}:{version}.
+	// Registry defaults to quay.io/ansible. Images are {registry}/apme-{name}:{version};
+	// trailing slashes are trimmed.
 	// +optional
 	Registry string `json:"registry,omitempty"`
-	// PullPolicy defaults to IfNotPresent.
+	// PullPolicy defaults to IfNotPresent. Applies to APME containers and managed Postgres containers.
 	// +optional
 	PullPolicy corev1.PullPolicy `json:"pullPolicy,omitempty"`
 	// PullSecrets are imagePullSecrets on the APME and Postgres pods.
@@ -227,10 +228,14 @@ type StorageSpec struct {
 	GitFetchClaimName string `json:"gitFetchClaimName,omitempty"`
 }
 
-// PVCSpec is size + optional storage class.
+// PVCSpec is size + optional storage class. Size may be increased after
+// creation when the storage class supports expansion; shrinking and changing
+// the storage class are rejected.
 type PVCSpec struct {
+	// Size may be increased after creation when the storage class supports expansion.
 	// +optional
 	Size resource.Quantity `json:"size,omitempty"`
+	// StorageClass is immutable after the PVC is created.
 	// +optional
 	StorageClass string `json:"storageClass,omitempty"`
 }
@@ -393,7 +398,9 @@ type ApmeStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:resource:path=apmes,scope=Namespaced,shortName=apme
 
-// Apme is the Schema for the apmes API.
+// Apme is the Schema for the apmes API. metadata.name must be a lowercase DNS
+// label (no dots) of at most 54 characters so derived Service names and labels
+// remain valid.
 type Apme struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
