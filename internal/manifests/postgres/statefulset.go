@@ -18,6 +18,8 @@ import (
 const (
 	pgUser = "apme"
 	pgDB   = "apme"
+
+	checksumAnnotation = "apme.ansible.com/config-checksum"
 )
 
 // NewSecret generates the once-created Postgres credentials Secret.
@@ -73,7 +75,8 @@ func randomPassword(n int) (string, error) {
 func WithVerifyFullTLS(databaseURL string) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
-		return "", err
+		// url.Parse errors embed the raw input, which may include credentials.
+		return "", fmt.Errorf("invalid postgres database URL")
 	}
 	q := u.Query()
 	q.Del("sslmode")
@@ -94,8 +97,10 @@ func secretEnv(name, secret, key string) corev1.EnvVar {
 	}
 }
 
-// StatefulSet is a single-replica Postgres with a volumeClaimTemplate.
-func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
+// StatefulSet is a single-replica Postgres with a volumeClaimTemplate. The TLS
+// content checksum on the pod template rolls the StatefulSet so the init
+// container re-copies rotated certificate material.
+func StatefulSet(d resolve.Desired, tlsChecksum string) *appsv1.StatefulSet {
 	replicas := int32(1)
 	labels := map[string]string{
 		"app.kubernetes.io/name":       "apme",
@@ -127,7 +132,10 @@ func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
 			ServiceName: d.Name + "-postgres",
 			Selector:    &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{
+					Labels:      labels,
+					Annotations: map[string]string{checksumAnnotation: tlsChecksum},
+				},
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           d.Name,
 					AutomountServiceAccountToken: &automount,

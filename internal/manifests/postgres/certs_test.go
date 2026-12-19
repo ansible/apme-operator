@@ -83,6 +83,17 @@ func TestWithVerifyFullTLS(t *testing.T) {
 	}
 }
 
+func TestWithVerifyFullTLSRedactsCredentials(t *testing.T) {
+	const password = "super-secret-password"
+	_, err := WithVerifyFullTLS("postgresql+asyncpg://apme:" + password + "%zz@db:5432/apme")
+	if err == nil {
+		t.Fatal("expected malformed URL to return an error")
+	}
+	if strings.Contains(err.Error(), password) {
+		t.Fatalf("parse error leaked password: %q", err.Error())
+	}
+}
+
 func TestNewSecretIncludesVerifyFull(t *testing.T) {
 	d := testDesired()
 	d.DatabaseSecretName = "apme-postgres"
