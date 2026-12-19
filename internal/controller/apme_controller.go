@@ -88,6 +88,9 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	d := resolve.From(cr)
+	if err := resolve.ValidateName(d.Name); err != nil {
+		return r.fail(ctx, cr, d, err)
+	}
 	if d.UI && d.UIBaseURL == "" {
 		return r.fail(ctx, cr, d, fmt.Errorf("spec.exposure.uiBaseURL is required when components.ui is enabled; set the browser-facing origin, or disable the UI with components.ui: false"))
 	}
@@ -182,16 +185,13 @@ func (r *ApmeReconciler) ensureAll(ctx context.Context, cr *apmev1alpha1.Apme, d
 }
 
 func (r *ApmeReconciler) applyCore(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
-	for _, obj := range []client.Object{
-		manifests.ServiceAccount(d),
-		manifests.SessionsPVC(d),
-		manifests.ProxyCachePVC(d),
-	} {
-		if err := r.apply(ctx, cr, obj); err != nil {
-			return err
-		}
+	if err := r.apply(ctx, cr, manifests.ServiceAccount(d)); err != nil {
+		return err
 	}
-	return nil
+	if err := r.applyPVC(ctx, cr, manifests.SessionsPVC(d)); err != nil {
+		return err
+	}
+	return r.applyPVC(ctx, cr, manifests.ProxyCachePVC(d))
 }
 
 func (r *ApmeReconciler) ensureDatabase(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) (string, bool, error) {
@@ -215,7 +215,7 @@ func (r *ApmeReconciler) ensureDatabase(ctx context.Context, cr *apmev1alpha1.Ap
 	if err := r.apply(ctx, cr, postgres.SSLConfigMap(d)); err != nil {
 		return "", false, err
 	}
-	if err := r.apply(ctx, cr, postgres.StatefulSet(d, tlsHash)); err != nil {
+	if err := r.applyStatefulSetStorage(ctx, cr, postgres.StatefulSet(d, tlsHash)); err != nil {
 		return "", false, err
 	}
 	if err := r.apply(ctx, cr, manifests.PostgresService(d)); err != nil {
@@ -273,7 +273,7 @@ func (r *ApmeReconciler) ensureAbbenay(ctx context.Context, cr *apmev1alpha1.Apm
 		}
 	}
 	if d.AbbenayPersist {
-		return r.apply(ctx, cr, manifests.AbbenayPVC(d))
+		return r.applyPVC(ctx, cr, manifests.AbbenayPVC(d))
 	}
 	return nil
 }

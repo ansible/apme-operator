@@ -72,6 +72,8 @@ Samples in-repo:
 
 ## Spec overview
 
+`metadata.name` must be a lowercase DNS label starting with a letter, without dots, and at most 54 characters long. The operator appends suffixes such as `-postgres` to derive Service names and uses the name as a label value; invalid names fail reconciliation with a clear status message.
+
 | Field | Default / notes |
 |-------|-----------------|
 | `version` | APME **calendar** image tag (default `2026.12.2`), not a git SHA and not the operator release tag |
@@ -82,7 +84,7 @@ Samples in-repo:
 | `exposure.apiBaseURL` | Browser-facing origin of the Gateway API in headless mode (`components.ui: false`). **Required** when headless Route or Ingress exposure is enabled; ignored when UI is on |
 | `plugins` | Optional third-party Plugin sidecars; omitted/empty = none (see below) |
 | `database` | Managed Postgres unless `connectionSecretRef.name` is set |
-| `storage` | PVC sizes for sessions and Galaxy proxy cache, and an optional existing claim for Gateway Git fetches |
+| `storage` | PVC sizes for sessions and Galaxy proxy cache, and an optional existing claim for Gateway Git fetches. Sizes can be increased; shrinking or changing `storageClass` is rejected |
 | `galaxyProxy.tls` | Default collection-download verification and optional Hub CA ConfigMap |
 | `exposure.route` | **Opt-in** (`enabled: false` by default); needs an HTTPS `uiBaseURL` (or `apiBaseURL` when headless) with a DNS hostname. The Route host is derived from that origin |
 | `exposure.ingress` | Optional vanilla Kubernetes Ingress. The Ingress host is derived from the active origin; an IP origin produces a hostless Ingress |
@@ -155,6 +157,8 @@ Examples with defaults: `quay.io/ansible/apme-engine:2026.12.2`, `…/apme-ui:20
 - They are **not** operator git tags (`v0.1.0`) and **not** Helm chart SHA digests unless that digest is also tagged on the Quay `apme-*` repositories.
 - Set `spec.version` to a tag that exists on Quay for your registry; use `spec.image.pullSecrets` / a mirror registry when pulling privately.
 - If a tag is missing, pods show `ImagePullBackOff` and the `Apme` status surfaces an `ImagePullError` / waiting message with the resolved image name.
+- Trailing slashes on `spec.image.registry` are trimmed before building image references. Malformed registries (for example, empty path components like `quay.io//ansible` or a URL scheme) fail reconciliation with a validation error.
+- Image allowlist validation (`APME_ALLOWED_REGISTRIES`) checks only images that are used: a disabled Abbenay `image` and managed-Postgres `image` in external database mode are ignored.
 
 ### UI (RHDH Local Backstage)
 
@@ -318,6 +322,13 @@ The operator sets `APME_PROXY_REQUIRE_GATEWAY_CONFIG=1`, so the proxy waits for
 Gateway configuration even when the cache is empty or unavailable. Gateway
 reconciles every 15 seconds to recover from failed pushes and proxy-only restarts.
 
+### Storage updates
+
+Storage size and storage class changes are reconciled without leaving an opaque immutable-field error:
+
+- Sessions, Galaxy proxy cache, and Abbenay PVCs can be expanded when their StorageClass supports volume expansion. Decreasing a size or changing its `storageClassName` is rejected with a clear `Degraded` status message; the existing PVC is left untouched.
+- Managed Postgres expands its retained `{name}-postgres-data-0` PVC in place while keeping the StatefulSet `volumeClaimTemplate` stable, so unchanged reconciles remain no-ops. Shrinking or changing the Postgres `storageClass` is rejected the same way. If the data PVC does not exist yet, the StatefulSet is recreated with the updated template. Retained PVCs are never deleted automatically.
+
 ## Database
 
 ### Managed (default)
@@ -328,7 +339,7 @@ The operator-owned `{name}-postgres` Secret must contain non-empty `username`, `
 
 The generated credentials Secret is owned by the `Apme` CR while the Postgres data PVC is retained when the StatefulSet is deleted. If the credentials Secret is missing but the managed Postgres StatefulSet or retained `data-{name}-postgres-0` PVC still exists, reconciliation refuses to generate a new password and reports a `Degraded=True` error. Generating a new password would not match the existing database and would break Gateway authentication. Restore the original credentials Secret, or delete the retained StatefulSet/PVC before recreating the instance and its database from scratch.
 
-Override image, storage, or resources under `spec.database.postgres`.
+Override image, storage, or resources under `spec.database.postgres`. Managed Postgres uses `spec.image.pullPolicy` (default `IfNotPresent`) for both its init container and main Postgres container.
 
 #### Postgres TLS certificates
 

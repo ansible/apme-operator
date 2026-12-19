@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,9 +25,74 @@ const (
 // APMEAllowedRegistriesEnv is the env var for optional image registry allowlist (comma-separated, e.g. "quay.io/ansible,registry.redhat.io").
 const APMEAllowedRegistriesEnv = "APME_ALLOWED_REGISTRIES"
 
-// ValidateImages returns an error if any image registry is not in the allowlist.
+const maxCRNameLength = 54 // leaves room for the longest derived Service suffix, "-postgres"
+
+var (
+	registryHostPattern    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?$`)
+	registrySegmentPattern = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	crNamePattern          = regexp.MustCompile(`^[a-z](?:[-a-z0-9]*[a-z0-9])?$`)
+)
+
+// ValidateName rejects Apme names that cannot produce valid derived Kubernetes
+// object names, Service names, and label values. The longest derived Service
+// suffix is "-postgres", and Services are limited to 63-character DNS labels.
+func ValidateName(name string) error {
+	if len(name) > maxCRNameLength {
+		return fmt.Errorf("metadata.name %q is too long (%d characters); use at most %d characters so derived Service names stay within 63 characters", name, len(name), maxCRNameLength)
+	}
+	if !crNamePattern.MatchString(name) {
+		return fmt.Errorf("metadata.name %q must be a lowercase DNS label starting with a letter (a-z, 0-9, '-') without dots", name)
+	}
+	return nil
+}
+
+// ValidateRegistry validates a normalized image registry prefix (host[:port][/path]).
+func ValidateRegistry(registry string) error {
+	if registry == "" {
+		return nil
+	}
+	if strings.TrimSpace(registry) != registry {
+		return fmt.Errorf("spec.image.registry %q must not contain leading or trailing whitespace", registry)
+	}
+	if strings.Contains(registry, "://") {
+		return fmt.Errorf("spec.image.registry %q must not include a URL scheme", registry)
+	}
+	if strings.HasSuffix(registry, "/") {
+		return fmt.Errorf("spec.image.registry %q must not end with a slash", registry)
+	}
+	parts := strings.Split(registry, "/")
+	if !registryHostPattern.MatchString(parts[0]) {
+		return fmt.Errorf("spec.image.registry %q has an invalid registry host", registry)
+	}
+	for _, part := range parts[1:] {
+		if part == "" {
+			return fmt.Errorf("spec.image.registry %q contains an empty path component", registry)
+		}
+		if !registrySegmentPattern.MatchString(part) {
+			return fmt.Errorf("spec.image.registry %q has invalid path component %q", registry, part)
+		}
+	}
+	return nil
+}
+
+func normalizeRegistry(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	trimmed := strings.TrimRight(raw, "/")
+	if trimmed == "" {
+		return raw
+	}
+	return trimmed
+}
+
+// ValidateImages returns an error if the registry is malformed or any used image
+// registry is not in the allowlist. Unused images are passed as empty strings.
 // When APME_ALLOWED_REGISTRIES is empty/unset, all images are allowed (backwards compatible).
 func ValidateImages(registry, postgresImage, abbenayImage string, plugins []ResolvedPlugin) error {
+	if err := ValidateRegistry(registry); err != nil {
+		return err
+	}
 	allow := strings.TrimSpace(os.Getenv(APMEAllowedRegistriesEnv))
 	if allow == "" {
 		return nil
@@ -171,7 +237,7 @@ func From(cr *apmev1alpha1.Apme) Desired {
 		ProxyAdminTokenKey:   "token",
 		GalaxyTLSVerify:      cr.Spec.GalaxyProxy.TLS.Verify,
 		Version:              cr.Spec.Version,
-		Registry:             cr.Spec.Image.Registry,
+		Registry:             normalizeRegistry(cr.Spec.Image.Registry),
 		PullPolicy:           cr.Spec.Image.PullPolicy,
 		PullSecrets:          cr.Spec.Image.PullSecrets,
 		Replicas:             cr.Spec.Replicas,
@@ -180,7 +246,6 @@ func From(cr *apmev1alpha1.Apme) Desired {
 		DepAudit:             defaultTrue(cr.Spec.Components.DepAudit),
 		UI:                   defaultTrue(cr.Spec.Components.UI),
 		Abbenay:              cr.Spec.Abbenay.Enabled,
-		AbbenayImage:         cr.Spec.Abbenay.Image,
 		AbbenayTokenName:     cr.Spec.Abbenay.TokenSecretRef.Name,
 		AbbenayTokenKey:      cr.Spec.Abbenay.TokenSecretRef.Key,
 		AbbenayConfigMap:     cr.Spec.Abbenay.ConfigMapRef.Name,
@@ -257,6 +322,7 @@ func From(cr *apmev1alpha1.Apme) Desired {
 	}
 
 	if d.Abbenay {
+		d.AbbenayImage = cr.Spec.Abbenay.Image
 		if d.AbbenayImage == "" {
 			d.AbbenayImage = apmev1alpha1.DefaultAbbenayImage
 		}
