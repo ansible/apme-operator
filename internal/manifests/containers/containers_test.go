@@ -42,7 +42,7 @@ func TestEngineGalaxyProxyAndGatewayShareAdminToken(t *testing.T) {
 
 func TestAbbenayProbesUseBinaryStatus(t *testing.T) {
 	c := Abbenay(resolve.Desired{
-		AbbenayImage:     "ghcr.io/redhat-developer/abbenay:v2026.8.7",
+		AbbenayImage:     "ghcr.io/redhat-developer/abbenay:v2026.9.0",
 		AbbenayTokenName: "tok",
 		AbbenayTokenKey:  "token",
 	})

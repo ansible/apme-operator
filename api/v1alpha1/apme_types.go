@@ -28,7 +28,7 @@ const (
 	// DefaultRegistry is the default pull registry for APME images.
 	DefaultRegistry = "quay.io/ansible"
 	// DefaultAbbenayImage is the Abbenay sidecar image when AI is enabled.
-	DefaultAbbenayImage = "ghcr.io/redhat-developer/abbenay:v2026.8.7"
+	DefaultAbbenayImage = "ghcr.io/redhat-developer/abbenay:v2026.9.0"
 	// DefaultPostgresImage is an OpenShift-friendly arbitrary-UID Postgres.
 	DefaultPostgresImage = "quay.io/sclorg/postgresql-16-c9s:latest"
 	// FieldManager is the SSA field manager for owned objects.
