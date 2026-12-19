@@ -43,6 +43,11 @@ const (
 	requeueStatus     = 20 * time.Second
 )
 
+// errRetainedPostgresState marks missing managed Postgres credentials while
+// retained StatefulSet/PVC state still exists. Reconcile reports it as a
+// degraded error and requeues promptly instead of using exponential backoff.
+var errRetainedPostgresState = errors.New("managed Postgres credentials secret missing with retained state")
+
 // ApmeReconciler reconciles an Apme object.
 type ApmeReconciler struct {
 	client.Client
@@ -119,6 +124,12 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	leftoverPG, err := r.ensureAll(ctx, cr, d)
 	if err != nil {
+		if errors.Is(err, errRetainedPostgresState) {
+			if statusErr := r.patchStatus(ctx, cr, d, false, err); statusErr != nil {
+				return ctrl.Result{}, statusErr
+			}
+			return ctrl.Result{RequeueAfter: requeueStatus}, nil
+		}
 		return r.fail(ctx, cr, d, err)
 	}
 
@@ -485,7 +496,7 @@ func (r *ApmeReconciler) ensurePostgresSecret(ctx context.Context, owner *apmev1
 		return err
 	}
 	if retained != "" {
-		return fmt.Errorf("postgres credentials secret %q is missing but managed Postgres state still exists (%s); refusing to generate a new password that would not match the retained database. Restore the existing Secret or delete the retained Postgres StatefulSet/PVC before retrying", d.DatabaseSecretName, retained)
+		return fmt.Errorf("%w: postgres credentials secret %q is missing but managed Postgres state still exists (%s); refusing to generate a new password that would not match the retained database. Restore the existing Secret or delete the retained Postgres StatefulSet/PVC before retrying", errRetainedPostgresState, d.DatabaseSecretName, retained)
 	}
 	sec, err := postgres.NewSecret(d)
 	if err != nil {
@@ -556,30 +567,7 @@ func (r *ApmeReconciler) ensurePostgresTLS(ctx context.Context, owner *apmev1alp
 	existing := &corev1.Secret{}
 	err := r.reader().Get(ctx, key, existing)
 	if err == nil {
-		if d.GeneratePostgresTLS && !metav1.IsControlledBy(existing, owner) {
-			return "", fmt.Errorf("postgres TLS secret %q must be controlled by this Apme instance", d.PostgresTLSSecretName)
-		}
-		now := time.Now()
-		info, validateErr := postgres.ValidateTLSSecret(d, existing)
-		if validateErr == nil {
-			if d.GeneratePostgresTLS && info.RenewalDue(now) {
-				return r.replaceGeneratedPostgresTLS(ctx, owner, d, existing)
-			}
-			if d.GeneratePostgresTLS {
-				if _, ok := existing.Data["ca.key"]; ok {
-					delete(existing.Data, "ca.key")
-					existing.StringData = nil
-					if err := r.Update(ctx, existing); err != nil {
-						return "", err
-					}
-				}
-			}
-			return postgres.TLSMaterialHash(existing), nil
-		}
-		if d.GeneratePostgresTLS && errors.Is(validateErr, postgres.ErrTLSExpired) {
-			return r.replaceGeneratedPostgresTLS(ctx, owner, d, existing)
-		}
-		return "", validateErr
+		return r.reconcileExistingPostgresTLS(ctx, owner, d, existing)
 	}
 	if !apierrors.IsNotFound(err) {
 		return "", err
@@ -598,9 +586,42 @@ func (r *ApmeReconciler) ensurePostgresTLS(ctx context.Context, owner *apmev1alp
 		if !apierrors.IsAlreadyExists(err) {
 			return "", err
 		}
-		return r.ensurePostgresTLS(ctx, owner, d)
+		if err := r.reader().Get(ctx, key, existing); err != nil {
+			return "", err
+		}
+		return r.reconcileExistingPostgresTLS(ctx, owner, d, existing)
 	}
 	return postgres.TLSMaterialHash(sec), nil
+}
+
+func (r *ApmeReconciler) reconcileExistingPostgresTLS(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired, existing *corev1.Secret) (string, error) {
+	if !d.GeneratePostgresTLS {
+		if _, err := postgres.ValidateTLSSecret(d, existing); err != nil {
+			return "", err
+		}
+		return postgres.TLSMaterialHash(existing), nil
+	}
+	if !metav1.IsControlledBy(existing, owner) {
+		return "", fmt.Errorf("postgres TLS secret %q must be controlled by this Apme instance; refusing to modify or replace a Secret that is not controlled by this Apme instance. Delete the conflicting Secret or set spec.database.postgres.tls.secretName to use your own TLS Secret", d.PostgresTLSSecretName)
+	}
+	info, validateErr := postgres.ValidateTLSSecret(d, existing)
+	if validateErr != nil {
+		// Generated material that is invalid for any reason (expired, corrupt,
+		// wrong SANs, key mismatch, invalid CA) is replaced with a fresh pair
+		// rather than leaving reconcile permanently degraded.
+		return r.replaceGeneratedPostgresTLS(ctx, owner, d, existing)
+	}
+	if info.RenewalDue(time.Now()) {
+		return r.replaceGeneratedPostgresTLS(ctx, owner, d, existing)
+	}
+	if _, ok := existing.Data["ca.key"]; ok {
+		delete(existing.Data, "ca.key")
+		existing.StringData = nil
+		if err := r.Update(ctx, existing); err != nil {
+			return "", err
+		}
+	}
+	return postgres.TLSMaterialHash(existing), nil
 }
 
 func (r *ApmeReconciler) replaceGeneratedPostgresTLS(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired, existing *corev1.Secret) (string, error) {
@@ -608,8 +629,8 @@ func (r *ApmeReconciler) replaceGeneratedPostgresTLS(ctx context.Context, owner 
 	if err != nil {
 		return "", err
 	}
-	if err := controllerutil.SetControllerReference(owner, existing, r.Scheme); err != nil {
-		return "", err
+	if !metav1.IsControlledBy(existing, owner) {
+		return "", fmt.Errorf("postgres TLS secret %q must be controlled by this Apme instance; refusing to modify or replace a Secret that is not controlled by this Apme instance", d.PostgresTLSSecretName)
 	}
 	existing.Type = sec.Type
 	existing.StringData = nil

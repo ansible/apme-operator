@@ -283,6 +283,116 @@ var _ = Describe("Managed Postgres TLS lifecycle", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "custom-postgres-tls", Namespace: nn.Namespace}, got)).To(Succeed())
 		Expect(got.Data).To(Equal(expired))
 	})
+
+	It("regenerates invalid operator-generated Postgres TLS Secret material", func() {
+		nn := types.NamespacedName{Name: "apme-tls-corrupt", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-tls-corrupt.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, cr) })
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 2)
+
+		key := types.NamespacedName{Name: nn.Name + "-postgres-tls", Namespace: nn.Namespace}
+		tlsSec := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, key, tlsSec)).To(Succeed())
+		originalHash := postgres.TLSMaterialHash(tlsSec)
+		d := resolve.From(cr)
+
+		By("corrupting generated tls.crt")
+		tlsSec.Data["tls.crt"] = []byte("not a pem")
+		tlsSec.StringData = nil
+		Expect(k8sClient.Update(ctx, tlsSec)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+
+		repaired := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, key, repaired)).To(Succeed())
+		info, err := postgres.ValidateTLSSecret(d, repaired)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(info.LeafExpiresAt.After(time.Now().Add(300 * 24 * time.Hour))).To(BeTrue())
+		Expect(postgres.TLSMaterialHash(repaired)).NotTo(Equal(originalHash))
+
+		By("replacing generated material with a certificate missing required SANs")
+		now := time.Now()
+		badSAN := issueTLSData(d,
+			now.Add(-time.Hour), now.Add(365*24*time.Hour),
+			now.Add(-time.Hour), now.Add(200*24*time.Hour),
+			postgres.ServiceHostnames(d)[:1])
+		Expect(k8sClient.Get(ctx, key, repaired)).To(Succeed())
+		repaired.Data = badSAN
+		repaired.StringData = nil
+		Expect(k8sClient.Update(ctx, repaired)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+
+		regenerated := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, key, regenerated)).To(Succeed())
+		_, err = postgres.ValidateTLSSecret(d, regenerated)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(postgres.TLSMaterialHash(regenerated)).NotTo(Equal(postgres.TLSMaterialHash(&corev1.Secret{Data: badSAN})))
+	})
+
+	It("leaves a non-owned Secret at the generated Postgres TLS name untouched", func() {
+		nn := types.NamespacedName{Name: "apme-tls-foreign", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-tls-foreign.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, cr) })
+		d := resolve.From(cr)
+		now := time.Now()
+		foreignData := issueTLSData(d,
+			now.Add(-time.Hour), now.Add(365*24*time.Hour),
+			now.Add(-time.Hour), now.Add(5*24*time.Hour),
+			postgres.ServiceHostnames(d))
+		foreignData["ca.key"] = []byte("legacy-ca-key")
+		key := types.NamespacedName{Name: d.PostgresTLSSecretName, Namespace: nn.Namespace}
+		foreign := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Type:       corev1.SecretTypeTLS,
+			Data:       foreignData,
+		}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, foreign) })
+
+		r := newReconciler()
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not controlled by this Apme instance"))
+
+		got := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.OwnerReferences).To(BeEmpty())
+		Expect(got.Data).To(HaveKeyWithValue("ca.key", []byte("legacy-ca-key")))
+		Expect(got.Data).To(Equal(foreignData))
+		err = k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, &appsv1.StatefulSet{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+		By("also refusing to replace corrupt non-owned material")
+		corrupt := map[string][]byte{
+			"tls.crt": []byte("not a pem"),
+			"tls.key": []byte("bad"),
+			"ca.crt":  []byte("bad"),
+			"ca.key":  []byte("legacy-ca-key"),
+		}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		got.Data = corrupt
+		got.StringData = nil
+		Expect(k8sClient.Update(ctx, got)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not controlled by this Apme instance"))
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Data).To(Equal(corrupt))
+		err = k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, &appsv1.StatefulSet{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	})
 })
 
 var _ = Describe("Managed Postgres credential retention", func() {
@@ -307,15 +417,18 @@ var _ = Describe("Managed Postgres credential retention", func() {
 		Expect(cred.Data["password"]).NotTo(BeEmpty())
 		Expect(k8sClient.Delete(ctx, cred)).To(Succeed())
 
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("refusing to generate a new password"))
-		Expect(err.Error()).To(ContainSubstring("StatefulSet"))
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(requeueStatus))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, credKey, &corev1.Secret{}))).To(BeTrue())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, &appsv1.StatefulSet{})).To(Succeed())
 		got := &apmev1alpha1.Apme{}
 		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
-		Expect(got.Status.Conditions).To(ContainElement(HaveField("Message", ContainSubstring("refusing to generate"))))
+		Expect(got.Status.Conditions).To(ContainElement(And(
+			HaveField("Type", "Degraded"),
+			HaveField("Status", metav1.ConditionTrue),
+			HaveField("Message", And(ContainSubstring("refusing to generate a new password"), ContainSubstring("StatefulSet"))),
+		)))
 	})
 
 	It("refuses to regenerate credentials when only a retained data PVC remains", func() {
@@ -339,6 +452,8 @@ var _ = Describe("Managed Postgres credential retention", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, sts)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, sts)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, cr)).To(Succeed())
+		tlsSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: nn.Name + "-postgres-tls", Namespace: nn.Namespace}}
+		Expect(k8sClient.Delete(ctx, tlsSecret)).To(Succeed())
 
 		pvcName := "data-" + nn.Name + "-postgres-0"
 		pvc := &corev1.PersistentVolumeClaim{
@@ -354,10 +469,16 @@ var _ = Describe("Managed Postgres credential retention", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pvc) })
 
 		Expect(k8sClient.Create(ctx, makeCR())).To(Succeed())
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("refusing to generate a new password"))
-		Expect(err.Error()).To(ContainSubstring("retained PVC"))
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(requeueStatus))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, credKey, &corev1.Secret{}))).To(BeTrue())
+		got := &apmev1alpha1.Apme{}
+		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
+		Expect(got.Status.Conditions).To(ContainElement(And(
+			HaveField("Type", "Degraded"),
+			HaveField("Status", metav1.ConditionTrue),
+			HaveField("Message", And(ContainSubstring("refusing to generate a new password"), ContainSubstring("retained PVC"))),
+		)))
 	})
 })

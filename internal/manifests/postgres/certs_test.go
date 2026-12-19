@@ -256,6 +256,130 @@ func TestValidateTLSSecretExpiryAndSANs(t *testing.T) {
 	})
 }
 
+func TestValidateTLSSecretAcceptsIntermediateCertificateChain(t *testing.T) {
+	d := testDesired()
+	now := time.Now().Truncate(time.Second)
+	hosts := ServiceHostnames(d)
+	newSerial := func() *big.Int {
+		t.Helper()
+		s, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootTpl := &x509.Certificate{
+		SerialNumber:          newSerial(),
+		Subject:               pkix.Name{CommonName: d.Name + "-postgres-root-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(365 * 24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTpl, rootTpl, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootCert, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interTpl := &x509.Certificate{
+		SerialNumber:          newSerial(),
+		Subject:               pkix.Name{CommonName: d.Name + "-postgres-intermediate-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(365 * 24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+	}
+	interDER, err := x509.CreateCertificate(rand.Reader, interTpl, rootCert, &interKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interCert, err := x509.ParseCertificate(interDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTpl := &x509.Certificate{
+		SerialNumber: newSerial(),
+		Subject:      pkix.Name{CommonName: d.Name + "-postgres"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(90 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     hosts,
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTpl, interCert, &leafKey.PublicKey, interKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverKeyPEM, err := pemEncodeECKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	interPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: interDER})
+	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
+	chainPEM := append(append([]byte{}, leafPEM...), interPEM...)
+
+	valid := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: d.PostgresTLSSecretName, Namespace: d.Namespace},
+		Type:       corev1.SecretTypeTLS,
+		Data: map[string][]byte{
+			"tls.crt": chainPEM,
+			"tls.key": serverKeyPEM,
+			"ca.crt":  rootPEM,
+		},
+	}
+	info, err := validateTLSSecretAt(d, valid, now)
+	if err != nil {
+		t.Fatalf("validateTLSSecretAt rejected intermediate chain: %v", err)
+	}
+	if !info.LeafExpiresAt.After(now) {
+		t.Fatalf("unexpected leaf expiry %s", info.LeafExpiresAt)
+	}
+
+	t.Run("rejects missing intermediate", func(t *testing.T) {
+		sec := valid.DeepCopy()
+		sec.Data["tls.crt"] = leafPEM
+		if _, err := validateTLSSecretAt(d, sec, now); err == nil || !strings.Contains(err.Error(), "does not verify") {
+			t.Fatalf("error = %v, want verification failure", err)
+		}
+	})
+	t.Run("rejects trailing garbage", func(t *testing.T) {
+		sec := valid.DeepCopy()
+		sec.Data["tls.crt"] = append(append([]byte{}, chainPEM...), []byte("garbage")...)
+		if _, err := validateTLSSecretAt(d, sec, now); err == nil || !strings.Contains(err.Error(), "trailing") {
+			t.Fatalf("error = %v, want trailing data error", err)
+		}
+	})
+	t.Run("rejects non-certificate PEM block", func(t *testing.T) {
+		sec := valid.DeepCopy()
+		nonCert := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("x")})
+		sec.Data["tls.crt"] = append(nonCert, chainPEM...)
+		if _, err := validateTLSSecretAt(d, sec, now); err == nil || !strings.Contains(err.Error(), "CERTIFICATE") {
+			t.Fatalf("error = %v, want non-certificate block error", err)
+		}
+	})
+}
+
 func TestStatefulSetChecksumAnnotation(t *testing.T) {
 	d := testDesired()
 	plain := StatefulSet(d)

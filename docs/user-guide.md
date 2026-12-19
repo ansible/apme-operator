@@ -346,9 +346,9 @@ The Secret must be `kubernetes.io/tls` (or opaque) with:
 
 | Key | Purpose |
 |-----|---------|
-| `tls.crt` | Postgres server certificate |
+| `tls.crt` | Postgres server certificate, optionally followed by intermediate CA certificates |
 | `tls.key` | Postgres server private key |
-| `ca.crt` | CA that signed `tls.crt` (Gateway trusts this) |
+| `ca.crt` | Root CA that signed `tls.crt` or its chain (Gateway trusts this) |
 
 Server certificates must include SANs for the managed Service DNS names, for example `apme-postgres`, `apme-postgres.<namespace>`, `apme-postgres.<namespace>.svc`, and `apme-postgres.<namespace>.svc.cluster.local`. A generated `{name}-postgres-tls` Secret must be controlled by the `Apme` instance; a user-provided `secretName` Secret does not require operator ownership but must contain all three non-empty keys. Changes to the TLS Secret content (for example `tls.crt`, `tls.key`, or `ca.crt`) roll both the Gateway Deployment and the managed Postgres StatefulSet so rotated material is picked up.
 

@@ -174,7 +174,7 @@ func validateTLSSecretAt(d resolve.Desired, sec *corev1.Secret, now time.Time) (
 		return TLSInfo{}, fmt.Errorf("postgres TLS secret %q must contain tls.crt, tls.key, and ca.crt", name)
 	}
 
-	leaf, err := parseLeafCertificate(sec.Data[tlsCRT])
+	leaf, intermediates, err := parseCertificateChainPEM(sec.Data[tlsCRT])
 	if err != nil {
 		return TLSInfo{}, fmt.Errorf("postgres TLS secret %q tls.crt: %w", name, err)
 	}
@@ -217,12 +217,17 @@ func validateTLSSecretAt(d resolve.Desired, sec *corev1.Secret, now time.Time) (
 	for _, ca := range caCerts {
 		roots.AddCert(ca)
 	}
+	intermediatePool := x509.NewCertPool()
+	for _, cert := range intermediates {
+		intermediatePool.AddCert(cert)
+	}
 	for _, host := range hosts {
 		if _, err := leaf.Verify(x509.VerifyOptions{
-			DNSName:     host,
-			Roots:       roots,
-			CurrentTime: now,
-			KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			DNSName:       host,
+			Roots:         roots,
+			Intermediates: intermediatePool,
+			CurrentTime:   now,
+			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}); err != nil {
 			return TLSInfo{}, fmt.Errorf("postgres TLS secret %q tls.crt does not verify against ca.crt: %w", name, err)
 		}
@@ -248,16 +253,35 @@ func missingSANs(cert *x509.Certificate, hosts []string) []string {
 	return missing
 }
 
-func parseLeafCertificate(data []byte) (*x509.Certificate, error) {
-	block, _ := pem.Decode(data)
-	if block == nil || block.Type != "CERTIFICATE" {
-		return nil, fmt.Errorf("must contain a PEM CERTIFICATE")
+// parseCertificateChainPEM parses a PEM certificate chain. The first
+// CERTIFICATE block is the leaf and any remaining blocks are treated as
+// intermediates. Non-certificate blocks, malformed certificates, and trailing
+// non-PEM data are rejected.
+func parseCertificateChainPEM(data []byte) (*x509.Certificate, []*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	rest := data
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return nil, nil, fmt.Errorf("must contain only PEM CERTIFICATE blocks (found %q)", block.Type)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse certificate: %w", err)
+		}
+		certs = append(certs, cert)
 	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("parse certificate: %w", err)
+	if len(certs) == 0 {
+		return nil, nil, fmt.Errorf("must contain a PEM CERTIFICATE")
 	}
-	return cert, nil
+	if strings.TrimSpace(string(rest)) != "" {
+		return nil, nil, fmt.Errorf("contains non-PEM trailing data")
+	}
+	return certs[0], certs[1:], nil
 }
 
 func parseCertificatesPEM(data []byte) ([]*x509.Certificate, error) {

@@ -205,6 +205,8 @@ type PostgresSpec struct {
 // PostgresTLSSpec selects operator-generated or user-provided Postgres server certificates.
 type PostgresTLSSpec struct {
 	// SecretName references a Secret with keys tls.crt, tls.key, and ca.crt.
+	// tls.crt contains the server certificate optionally followed by
+	// intermediate CA certificates; ca.crt contains the root CA certificate(s).
 	// The Secret type should be kubernetes.io/tls (ca.crt is an additional key).
 	// When empty, the operator generates and owns {metadata.name}-postgres-tls,
 	// renews the generated CA/server pair before expiry, and rotates workloads
