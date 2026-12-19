@@ -17,6 +17,9 @@ import (
 const (
 	pgUser = "apme"
 	pgDB   = "apme"
+
+	// ChecksumAnnotation rolls the StatefulSet when pod template inputs change.
+	ChecksumAnnotation = "apme.ansible.com/config-checksum"
 )
 
 // NewSecret generates the once-created Postgres credentials Secret.
@@ -93,8 +96,10 @@ func secretEnv(name, secret, key string) corev1.EnvVar {
 	}
 }
 
-// StatefulSet is a single-replica Postgres with a volumeClaimTemplate.
-func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
+// StatefulSet is a single-replica Postgres with a volumeClaimTemplate. An
+// optional checksum is placed on the pod template so Secret rotation rolls the
+// pod and re-runs init containers that copy TLS material.
+func StatefulSet(d resolve.Desired, checksum ...string) *appsv1.StatefulSet {
 	replicas := int32(1)
 	labels := map[string]string{
 		"app.kubernetes.io/name":       "apme",
@@ -113,6 +118,10 @@ func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
 		pvcSpec.StorageClassName = &sc
 	}
 	port := intstr.FromInt32(5432)
+	templateAnnotations := map[string]string{}
+	if len(checksum) > 0 && checksum[0] != "" {
+		templateAnnotations[ChecksumAnnotation] = checksum[0]
+	}
 	return &appsv1.StatefulSet{
 		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -125,7 +134,7 @@ func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
 			ServiceName: d.Name + "-postgres",
 			Selector:    &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: templateAnnotations},
 				Spec: corev1.PodSpec{
 					SecurityContext:  &corev1.PodSecurityContext{},
 					ImagePullSecrets: d.PullSecrets,

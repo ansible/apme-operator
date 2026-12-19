@@ -302,11 +302,13 @@ reconciles every 15 seconds to recover from failed pushes and proxy-only restart
 
 Leave `spec.database.connectionSecretRef` unset. The operator creates a single-replica Postgres StatefulSet, Service, credentials Secret, TLS Secret, SSL ConfigMap, PVC, and NetworkPolicy. Managed Postgres always serves TLS so the Gateway can connect with `sslmode=verify-full` to the in-cluster Service DNS name.
 
+The generated credentials Secret is owned by the `Apme` CR while the Postgres data PVC is retained when the StatefulSet is deleted. If the credentials Secret is missing but the managed Postgres StatefulSet or retained `data-{name}-postgres-0` PVC still exists, reconciliation refuses to generate a new password and reports a `Degraded=True` error. Generating a new password would not match the existing database and would break Gateway authentication. Restore the original credentials Secret, or delete the retained StatefulSet/PVC before recreating the instance and its database from scratch.
+
 Override image, storage, or resources under `spec.database.postgres`.
 
 #### Postgres TLS certificates
 
-By default the operator generates a CA and server certificate into `{name}-postgres-tls` (`tls.crt`, `tls.key`, `ca.crt`). To bring your own certificates (for example from cert-manager):
+By default the operator generates a CA and server certificate into `{name}-postgres-tls` (`tls.crt`, `tls.key`, `ca.crt`); the CA private key is not stored in the Secret. Generated server certificates are valid for 365 days and are renewed automatically when they enter the last 30 days of validity (or if they have already expired), replacing the CA and server certificate as a pair. Changes to certificate or CA content change a content hash on both the Gateway Deployment and Postgres StatefulSet pod templates, so both workloads roll together and init containers reload the new material. To bring your own certificates (for example from cert-manager):
 
 ```yaml
 spec:
@@ -325,6 +327,8 @@ The Secret must be `kubernetes.io/tls` (or opaque) with:
 | `ca.crt` | CA that signed `tls.crt` (Gateway trusts this) |
 
 Server certificates must include SANs for the managed Service DNS names, for example `apme-postgres`, `apme-postgres.<namespace>`, `apme-postgres.<namespace>.svc`, and `apme-postgres.<namespace>.svc.cluster.local`.
+
+On every reconcile the operator validates the TLS Secret: PEM parsing, key/certificate match, CA chain verification, expiry, and required SANs. Invalid, mismatched, or expired user-provided material is rejected with a clear reconciliation error; certificates that are still valid but close to expiry are accepted, and users are responsible for rotating them (for example with cert-manager). Rotating the Secret triggers the same coordinated rollout of Postgres and Gateway. Extra keys such as `ca.key` are removed from operator-generated Secrets.
 
 ### External
 
