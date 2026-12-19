@@ -2,9 +2,11 @@ package manifests
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
+	"sort"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -65,4 +67,22 @@ func Checksum(parts ...string) string {
 func ContentHash(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// ContentHashes returns a deterministic SHA-256 hex digest over named content.
+// Keys are sorted so map iteration order cannot change the digest.
+func ContentHashes(entries map[string][]byte) string {
+	keys := make([]string, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		_ = binary.Write(h, binary.BigEndian, uint64(len(k)))
+		_, _ = h.Write([]byte(k))
+		_ = binary.Write(h, binary.BigEndian, uint64(len(entries[k])))
+		_, _ = h.Write(entries[k])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

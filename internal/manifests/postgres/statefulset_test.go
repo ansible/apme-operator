@@ -15,7 +15,7 @@ func TestStatefulSetHardenedPodSecurity(t *testing.T) {
 	d := testDesired()
 	d.DatabaseSecretName = "apme-postgres"
 	d.PostgresImage = apmev1alpha1.DefaultPostgresImage
-	sts := StatefulSet(d)
+	sts := StatefulSet(d, "")
 	pod := sts.Spec.Template.Spec
 	if pod.ServiceAccountName != d.Name {
 		t.Fatalf("serviceAccountName = %q, want %q", pod.ServiceAccountName, d.Name)
@@ -54,7 +54,7 @@ func TestStatefulSetCustomPostgresImageSecurityContext(t *testing.T) {
 	if d.PostgresImage != customImage {
 		t.Fatalf("PostgresImage = %q, want %q", d.PostgresImage, customImage)
 	}
-	sts := StatefulSet(d)
+	sts := StatefulSet(d, "")
 	pod := sts.Spec.Template.Spec
 	if pod.SecurityContext == nil || pod.SecurityContext.RunAsNonRoot != nil || pod.SecurityContext.RunAsUser != nil {
 		t.Fatalf("pod security context = %+v", pod.SecurityContext)

@@ -68,6 +68,107 @@ var _ = Describe("Secret rotation and validation", func() {
 		Expect(dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]).NotTo(Equal(initial))
 	})
 
+	It("rolls both Deployment and managed Postgres StatefulSet when generated TLS Secret content changes", func() {
+		nn := types.NamespacedName{Name: "apme-sec-mtls", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-sec-mtls.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := &ApmeReconciler{Client: newLaggingClient(k8sClient), APIReader: k8sClient, Scheme: k8sClient.Scheme()}
+		reconcileN(ctx, r, nn, 2)
+
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		depInitial := dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(depInitial).NotTo(BeEmpty())
+		sts := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, sts)).To(Succeed())
+		stsInitial := sts.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(stsInitial).NotTo(BeEmpty())
+
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]).To(Equal(depInitial))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), sts)).To(Succeed())
+		Expect(sts.Spec.Template.Annotations["apme.ansible.com/config-checksum"]).To(Equal(stsInitial))
+
+		tlsSec := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres-tls", Namespace: nn.Namespace}, tlsSec)).To(Succeed())
+		tlsSec.Data["tls.crt"] = []byte("rotated-certificate")
+		Expect(k8sClient.Update(ctx, tlsSec)).To(Succeed())
+
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		depRotated := dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(depRotated).NotTo(Equal(depInitial))
+		Expect(depRotated).NotTo(ContainSubstring("rotated-certificate"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), sts)).To(Succeed())
+		stsRotated := sts.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(stsRotated).NotTo(Equal(stsInitial))
+		Expect(stsRotated).NotTo(ContainSubstring("rotated-certificate"))
+	})
+
+	It("rolls both Deployment and managed Postgres StatefulSet when provided TLS Secret content changes", func() {
+		nn := types.NamespacedName{Name: "apme-sec-btls", Namespace: "default"}
+		tlsSec := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "apme-sec-btls-provided", Namespace: nn.Namespace},
+			Data: map[string][]byte{
+				"tls.crt": []byte("cert-one"),
+				"tls.key": []byte("key-one"),
+				"ca.crt":  []byte("ca-one"),
+			},
+		}
+		Expect(k8sClient.Create(ctx, tlsSec)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tlsSec) })
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Database: apmev1alpha1.DatabaseSpec{
+					Postgres: apmev1alpha1.PostgresSpec{
+						TLS: apmev1alpha1.PostgresTLSSpec{SecretName: tlsSec.Name},
+					},
+				},
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-sec-btls.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 2)
+
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		depInitial := dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(depInitial).NotTo(BeEmpty())
+		sts := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, sts)).To(Succeed())
+		stsInitial := sts.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(stsInitial).NotTo(BeEmpty())
+
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]).To(Equal(depInitial))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), sts)).To(Succeed())
+		Expect(sts.Spec.Template.Annotations["apme.ansible.com/config-checksum"]).To(Equal(stsInitial))
+
+		current := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tlsSec), current)).To(Succeed())
+		current.Data["tls.key"] = []byte("key-two")
+		Expect(k8sClient.Update(ctx, current)).To(Succeed())
+
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		depRotated := dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(depRotated).NotTo(Equal(depInitial))
+		Expect(depRotated).NotTo(ContainSubstring("key-two"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), sts)).To(Succeed())
+		stsRotated := sts.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(stsRotated).NotTo(Equal(stsInitial))
+		Expect(stsRotated).NotTo(ContainSubstring("key-two"))
+	})
+
 	It("rolls the Deployment when a provided Abbenay token key changes", func() {
 		nn := types.NamespacedName{Name: "apme-sec-abb", Namespace: "default"}
 		tokenSecret := &corev1.Secret{

@@ -198,10 +198,14 @@ func (r *ApmeReconciler) ensureDatabase(ctx context.Context, cr *apmev1alpha1.Ap
 	if err := r.ensurePostgresSecret(ctx, cr, d); err != nil {
 		return false, err
 	}
+	tlsHash, err := r.postgresTLSContentHash(ctx, d)
+	if err != nil {
+		return false, err
+	}
 	if err := r.apply(ctx, cr, postgres.SSLConfigMap(d)); err != nil {
 		return false, err
 	}
-	if err := r.apply(ctx, cr, postgres.StatefulSet(d)); err != nil {
+	if err := r.apply(ctx, cr, postgres.StatefulSet(d, tlsHash)); err != nil {
 		return false, err
 	}
 	if err := r.apply(ctx, cr, manifests.PostgresService(d)); err != nil {
@@ -312,6 +316,13 @@ func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apm
 		}
 		abbenayTokenHash = manifests.ContentHash(token)
 	}
+	tlsHash := ""
+	if d.DatabaseMode == apmev1alpha1.DatabaseManaged {
+		tlsHash, err = r.postgresTLSContentHash(ctx, d)
+		if err != nil {
+			return err
+		}
+	}
 	caBundle := ""
 	if d.GalaxyCAConfigMap != "" {
 		cm := &corev1.ConfigMap{}
@@ -328,7 +339,7 @@ func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apm
 	}
 	sum := manifests.Checksum(
 		d.DatabaseSecretName, d.DatabaseSecretKey, manifests.ContentHash(dbURL),
-		d.PostgresTLSSecretName,
+		d.PostgresTLSSecretName, tlsHash,
 		d.AbbenayTokenName, d.AbbenayTokenKey, abbenayTokenHash,
 		d.ProxyAdminTokenName, d.ProxyAdminTokenKey, manifests.ContentHash(proxyToken),
 		d.Version, caBundle,
@@ -445,6 +456,20 @@ func validateManagedPostgresSecret(sec *corev1.Secret) error {
 		}
 	}
 	return nil
+}
+
+func (r *ApmeReconciler) postgresTLSContentHash(ctx context.Context, d resolve.Desired) (string, error) {
+	sec, err := r.getSecret(ctx, d.Namespace, d.PostgresTLSSecretName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", fmt.Errorf("postgres TLS secret %q not found", d.PostgresTLSSecretName)
+		}
+		return "", fmt.Errorf("load postgres TLS secret %q: %w", d.PostgresTLSSecretName, err)
+	}
+	if !postgres.HasTLSMaterial(sec) {
+		return "", fmt.Errorf("postgres TLS secret %q must contain tls.crt, tls.key, and ca.crt", d.PostgresTLSSecretName)
+	}
+	return manifests.ContentHashes(sec.Data), nil
 }
 
 func validateExistingPostgresSecret(owner *apmev1alpha1.Apme, d resolve.Desired, sec *corev1.Secret) error {
