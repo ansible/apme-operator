@@ -94,6 +94,11 @@ type ensureSecretCase struct {
 	prepare    func(*apmev1alpha1.Apme)
 }
 
+func ensurePostgresTLSAdapter(r *ApmeReconciler, ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
+	_, err := r.ensurePostgresTLS(ctx, cr, d)
+	return err
+}
+
 func ensureSecretCases() []ensureSecretCase {
 	return []ensureSecretCase{
 		{
@@ -108,7 +113,7 @@ func ensureSecretCases() []ensureSecretCase {
 		},
 		{
 			name:       "postgres TLS",
-			ensure:     (*ApmeReconciler).ensurePostgresTLS,
+			ensure:     ensurePostgresTLSAdapter,
 			secretName: func(d resolve.Desired) string { return d.PostgresTLSSecretName },
 		},
 		{
