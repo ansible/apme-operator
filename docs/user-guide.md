@@ -94,9 +94,14 @@ Full schema: [`api/v1alpha1/apme_types.go`](../api/v1alpha1/apme_types.go) and t
 
 ### Gateway Git fetch storage
 
-Scans that fetch Git-based requirements need bounded temporary storage. Set
+Git-hosted collection and role requirements are disabled by default. Before
+enabling **Settings → Git collections and roles → Allow Git requirements for
+all projects**, provision bounded temporary storage for the Gateway and set
 `spec.storage.gitFetchClaimName` to an existing PVC in the `Apme` namespace.
-The operator mounts it in the Gateway at `/run/apme-git` and sets
+When Git requirements stay disabled, leave the claim field unset. Regular scans,
+project repository checkouts, and Galaxy dependencies work without this volume.
+
+The operator mounts the claim at `/run/apme-git` in the Gateway and sets
 `APME_GIT_FETCH_ROOT` to that path.
 
 ```yaml
@@ -111,11 +116,16 @@ at most **512 MiB** and **65,536 inodes**. A PVC's requested capacity alone
 cannot enforce these limits. A memory-backed `emptyDir` supports a size limit
 but cannot set an inode limit. Ensure the mount is writable by the Gateway's
 runtime UID or group and account for the tmpfs in the Gateway's memory budget.
+
+For a single-node deployment, a cluster administrator can mount a dedicated
+tmpfs and expose it through a local PersistentVolume with affinity to that node.
+
 Create the claim before setting the reference. The operator checks the claim's
 existence, volume mode, and lifecycle state before updating the Deployment.
 The replacement APME pod waits for Kubernetes to bind and mount the claim.
 The Gateway checks the mount and limits when it fetches Git requirements.
-See the [APME Git fetch storage requirements](https://github.com/ansible/apme/blob/v2026.12.2/docs/guides/SAFE_GIT_FETCH.md#temporary-storage).
+
+[Git collection and role requirements](https://github.com/ansible/apme/blob/v2026.12.2/docs/guides/GIT_REQUIREMENTS.md) · [Gateway Git fetch safeguards](https://github.com/ansible/apme/blob/v2026.12.2/docs/guides/SAFE_GIT_FETCH.md#temporary-storage)
 
 ### Images and tags
 
