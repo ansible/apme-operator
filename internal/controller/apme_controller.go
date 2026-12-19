@@ -45,10 +45,22 @@ const (
 // ApmeReconciler reconciles an Apme object.
 type ApmeReconciler struct {
 	client.Client
-	// APIReader is the uncached reader for Pod diagnostics and PVC rollout checks.
+	// APIReader is the uncached reader for reads that must observe writes
+	// immediately (Pods, PVCs, Secrets, and objects applied during reconcile).
 	APIReader   client.Reader
 	Scheme      *runtime.Scheme
 	HasRouteAPI bool
+}
+
+// reader returns the uncached API reader when available, falling back to the
+// manager client for tests and minimal setups. Reads that follow a create or
+// update in the same reconcile must not go through the eventually consistent
+// cache, which can return NotFound or a stale object until it observes the write.
+func (r *ApmeReconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 // +kubebuilder:rbac:groups=apme.ansible.com,resources=apmes,verbs=get;list;watch;create;update;patch;delete
@@ -122,11 +134,7 @@ func (r *ApmeReconciler) checkGitFetchClaim(ctx context.Context, d resolve.Desir
 	}
 	key := types.NamespacedName{Name: d.GitFetchClaimName, Namespace: d.Namespace}
 	claim := &corev1.PersistentVolumeClaim{}
-	reader := r.APIReader
-	if reader == nil {
-		reader = r.Client
-	}
-	if err := reader.Get(ctx, key, claim); err != nil {
+	if err := r.reader().Get(ctx, key, claim); err != nil {
 		return fmt.Errorf("load PVC %s for spec.storage.gitFetchClaimName: %w", key, err)
 	}
 	if !claim.DeletionTimestamp.IsZero() {
@@ -224,13 +232,13 @@ func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apm
 		}
 	}
 	proxyToken := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{Name: d.ProxyAdminTokenName, Namespace: d.Namespace}, proxyToken); err != nil {
+	if err := r.reader().Get(ctx, types.NamespacedName{Name: d.ProxyAdminTokenName, Namespace: d.Namespace}, proxyToken); err != nil {
 		return err
 	}
 	caBundle := ""
 	if d.GalaxyCAConfigMap != "" {
 		cm := &corev1.ConfigMap{}
-		if err := r.Get(ctx, types.NamespacedName{Name: d.GalaxyCAConfigMap, Namespace: d.Namespace}, cm); err != nil {
+		if err := r.reader().Get(ctx, types.NamespacedName{Name: d.GalaxyCAConfigMap, Namespace: d.Namespace}, cm); err != nil {
 			return fmt.Errorf("load Galaxy Proxy CA ConfigMap: %w", err)
 		}
 		caBundle = cm.Data[d.GalaxyCAKey]
@@ -267,7 +275,7 @@ func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apm
 
 func (r *ApmeReconciler) deleteOwnedIngress(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
 	ingress := &networkingv1.Ingress{}
-	if err := r.Get(ctx, types.NamespacedName{Name: d.Name, Namespace: d.Namespace}, ingress); err != nil {
+	if err := r.reader().Get(ctx, types.NamespacedName{Name: d.Name, Namespace: d.Namespace}, ingress); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if !metav1.IsControlledBy(ingress, cr) {
@@ -276,7 +284,7 @@ func (r *ApmeReconciler) deleteOwnedIngress(ctx context.Context, cr *apmev1alpha
 	if err := r.Delete(ctx, ingress); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(ingress), ingress); err != nil {
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(ingress), ingress); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	return fmt.Errorf("waiting for the disabled Ingress %q to be deleted before starting the UI", ingress.Name)
@@ -307,8 +315,9 @@ func (r *ApmeReconciler) apply(ctx context.Context, owner *apmev1alpha1.Apme, ob
 }
 
 func (r *ApmeReconciler) ensurePostgresSecret(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
+	key := types.NamespacedName{Name: d.DatabaseSecretName, Namespace: d.Namespace}
 	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.DatabaseSecretName, Namespace: d.Namespace}, existing)
+	err := r.reader().Get(ctx, key, existing)
 	if err == nil {
 		return r.ensurePostgresURLTLS(ctx, existing)
 	}
@@ -322,7 +331,16 @@ func (r *ApmeReconciler) ensurePostgresSecret(ctx context.Context, owner *apmev1
 	if err := controllerutil.SetControllerReference(owner, sec, r.Scheme); err != nil {
 		return err
 	}
-	return r.Create(ctx, sec)
+	if err := r.Create(ctx, sec); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		if err := r.reader().Get(ctx, key, existing); err != nil {
+			return err
+		}
+		return r.ensurePostgresURLTLS(ctx, existing)
+	}
+	return nil
 }
 
 func (r *ApmeReconciler) ensurePostgresURLTLS(ctx context.Context, sec *corev1.Secret) error {
@@ -344,14 +362,19 @@ func (r *ApmeReconciler) ensurePostgresURLTLS(ctx context.Context, sec *corev1.S
 	return r.Update(ctx, sec)
 }
 
+func validatePostgresTLSSecret(name string, sec *corev1.Secret) error {
+	if !postgres.HasTLSMaterial(sec) {
+		return fmt.Errorf("postgres TLS secret %q must contain tls.crt, tls.key, and ca.crt", name)
+	}
+	return nil
+}
+
 func (r *ApmeReconciler) ensurePostgresTLS(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
+	key := types.NamespacedName{Name: d.PostgresTLSSecretName, Namespace: d.Namespace}
 	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.PostgresTLSSecretName, Namespace: d.Namespace}, existing)
+	err := r.reader().Get(ctx, key, existing)
 	if err == nil {
-		if !postgres.HasTLSMaterial(existing) {
-			return fmt.Errorf("postgres TLS secret %q must contain tls.crt, tls.key, and ca.crt", d.PostgresTLSSecretName)
-		}
-		return nil
+		return validatePostgresTLSSecret(d.PostgresTLSSecretName, existing)
 	}
 	if !apierrors.IsNotFound(err) {
 		return err
@@ -366,12 +389,22 @@ func (r *ApmeReconciler) ensurePostgresTLS(ctx context.Context, owner *apmev1alp
 	if err := controllerutil.SetControllerReference(owner, sec, r.Scheme); err != nil {
 		return err
 	}
-	return r.Create(ctx, sec)
+	if err := r.Create(ctx, sec); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		if err := r.reader().Get(ctx, key, existing); err != nil {
+			return err
+		}
+		return validatePostgresTLSSecret(d.PostgresTLSSecretName, existing)
+	}
+	return nil
 }
 
 func (r *ApmeReconciler) ensureAbbenayToken(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
+	key := types.NamespacedName{Name: d.AbbenayTokenName, Namespace: d.Namespace}
 	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.AbbenayTokenName, Namespace: d.Namespace}, existing)
+	err := r.reader().Get(ctx, key, existing)
 	if err == nil {
 		return nil
 	}
@@ -386,20 +419,33 @@ func (r *ApmeReconciler) ensureAbbenayToken(ctx context.Context, owner *apmev1al
 	if err := controllerutil.SetControllerReference(owner, sec, r.Scheme); err != nil {
 		return err
 	}
-	return r.Create(ctx, sec)
+	if err := r.Create(ctx, sec); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		if err := r.reader().Get(ctx, key, existing); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateProxyAdminTokenSecret(owner *apmev1alpha1.Apme, d resolve.Desired, sec *corev1.Secret) error {
+	if !metav1.IsControlledBy(sec, owner) {
+		return fmt.Errorf("proxy admin secret %q must be controlled by this Apme instance", d.ProxyAdminTokenName)
+	}
+	if len(sec.Data[d.ProxyAdminTokenKey]) == 0 {
+		return fmt.Errorf("proxy admin secret %q must contain a non-empty %q", d.ProxyAdminTokenName, d.ProxyAdminTokenKey)
+	}
+	return nil
 }
 
 func (r *ApmeReconciler) ensureProxyAdminToken(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
+	key := types.NamespacedName{Name: d.ProxyAdminTokenName, Namespace: d.Namespace}
 	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.ProxyAdminTokenName, Namespace: d.Namespace}, existing)
+	err := r.reader().Get(ctx, key, existing)
 	if err == nil {
-		if !metav1.IsControlledBy(existing, owner) {
-			return fmt.Errorf("proxy admin secret %q must be controlled by this Apme instance", d.ProxyAdminTokenName)
-		}
-		if len(existing.Data[d.ProxyAdminTokenKey]) == 0 {
-			return fmt.Errorf("proxy admin secret %q must contain a non-empty %q", d.ProxyAdminTokenName, d.ProxyAdminTokenKey)
-		}
-		return nil
+		return validateProxyAdminTokenSecret(owner, d, existing)
 	}
 	if !apierrors.IsNotFound(err) {
 		return err
@@ -412,7 +458,16 @@ func (r *ApmeReconciler) ensureProxyAdminToken(ctx context.Context, owner *apmev
 	if err := controllerutil.SetControllerReference(owner, sec, r.Scheme); err != nil {
 		return err
 	}
-	return r.Create(ctx, sec)
+	if err := r.Create(ctx, sec); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		if err := r.reader().Get(ctx, key, existing); err != nil {
+			return err
+		}
+		return validateProxyAdminTokenSecret(owner, d, existing)
+	}
+	return nil
 }
 
 func randomToken(n int) (string, error) {
@@ -425,7 +480,7 @@ func randomToken(n int) (string, error) {
 
 func (r *ApmeReconciler) managedPostgresExists(ctx context.Context, d resolve.Desired) bool {
 	sts := &appsv1.StatefulSet{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.Name + "-postgres", Namespace: d.Namespace}, sts)
+	err := r.reader().Get(ctx, types.NamespacedName{Name: d.Name + "-postgres", Namespace: d.Namespace}, sts)
 	return err == nil
 }
 
@@ -503,14 +558,14 @@ func (r *ApmeReconciler) patchStatus(ctx context.Context, cr *apmev1alpha1.Apme,
 func (r *ApmeReconciler) databaseReady(ctx context.Context, d resolve.Desired) (bool, string) {
 	if d.DatabaseMode == apmev1alpha1.DatabaseExternal {
 		sec := &corev1.Secret{}
-		err := r.Get(ctx, types.NamespacedName{Name: d.DatabaseSecretName, Namespace: d.Namespace}, sec)
+		err := r.reader().Get(ctx, types.NamespacedName{Name: d.DatabaseSecretName, Namespace: d.Namespace}, sec)
 		if err != nil {
 			return false, fmt.Sprintf("external database secret %q not found", d.DatabaseSecretName)
 		}
 		return true, "external secret present"
 	}
 	sts := &appsv1.StatefulSet{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.Name + "-postgres", Namespace: d.Namespace}, sts)
+	err := r.reader().Get(ctx, types.NamespacedName{Name: d.Name + "-postgres", Namespace: d.Namespace}, sts)
 	if err != nil {
 		return false, "postgres StatefulSet not found"
 	}
@@ -522,7 +577,7 @@ func (r *ApmeReconciler) databaseReady(ctx context.Context, d resolve.Desired) (
 
 func (r *ApmeReconciler) deploymentReady(ctx context.Context, d resolve.Desired) (bool, string, bool) {
 	dep := &appsv1.Deployment{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.Name, Namespace: d.Namespace}, dep)
+	err := r.reader().Get(ctx, types.NamespacedName{Name: d.Name, Namespace: d.Namespace}, dep)
 	if err != nil {
 		return false, "deployment not found", false
 	}
@@ -539,12 +594,8 @@ func (r *ApmeReconciler) imagePullMessage(ctx context.Context, dep *appsv1.Deplo
 	if dep.Spec.Selector == nil || len(dep.Spec.Selector.MatchLabels) == 0 {
 		return ""
 	}
-	reader := r.APIReader
-	if reader == nil {
-		reader = r.Client
-	}
 	var pods corev1.PodList
-	if err := reader.List(ctx, &pods, client.InNamespace(dep.Namespace), client.MatchingLabels(dep.Spec.Selector.MatchLabels)); err != nil {
+	if err := r.reader().List(ctx, &pods, client.InNamespace(dep.Namespace), client.MatchingLabels(dep.Spec.Selector.MatchLabels)); err != nil {
 		return ""
 	}
 	for i := range pods.Items {
@@ -595,7 +646,7 @@ func (r *ApmeReconciler) publicURL(ctx context.Context, d resolve.Desired) strin
 		rt := &unstructured.Unstructured{}
 		rt.SetAPIVersion("route.openshift.io/v1")
 		rt.SetKind("Route")
-		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: d.Namespace}, rt); err == nil {
+		if err := r.reader().Get(ctx, types.NamespacedName{Name: name, Namespace: d.Namespace}, rt); err == nil {
 			host, _, _ := unstructured.NestedString(rt.Object, "spec", "host")
 			if ingress, found, _ := unstructured.NestedSlice(rt.Object, "status", "ingress"); found && len(ingress) > 0 {
 				if m, ok := ingress[0].(map[string]interface{}); ok {
