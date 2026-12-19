@@ -2,7 +2,7 @@
 # Release and docker-buildx set TARGETARCH per platform (linux/amd64 + linux/arm64).
 # A bare `docker build` / `make docker-build` without PLATFORM uses the host arch only —
 # an amd64-only image will CrashLoop on ARM nodes (exec format error).
-FROM registry.access.redhat.com/ubi9/go-toolset:9.9 AS builder
+FROM registry.access.redhat.com/ubi9/go-toolset:1.26.7@sha256:68d6b72cc3eb4c7975b2aca2451f6601c048c095d6b5fc2a310ce3df5ef2ada6 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
@@ -26,7 +26,7 @@ COPY --chown=1001:0 internal/ internal/
 RUN GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/main.go
 
 # UBI Minimal runtime for OpenShift (restricted-v2 / arbitrary UID).
-FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
+FROM registry.access.redhat.com/ubi9/ubi-minimal:9.9@sha256:47b58c9be571650bbf7007cd1a8249889cf72c0bfc2b01e62256284911d9d986
 WORKDIR /
 COPY --from=builder /opt/app-root/src/manager .
 USER 65532:65532

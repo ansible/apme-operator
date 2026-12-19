@@ -29,8 +29,8 @@ const (
 	DefaultRegistry = "quay.io/ansible"
 	// DefaultAbbenayImage is the Abbenay sidecar image when AI is enabled.
 	DefaultAbbenayImage = "ghcr.io/redhat-developer/abbenay:v2026.9.0"
-	// DefaultPostgresImage is an OpenShift-friendly arbitrary-UID Postgres.
-	DefaultPostgresImage = "quay.io/sclorg/postgresql-16-c9s:latest"
+	// DefaultPostgresImage is an OpenShift-friendly arbitrary-UID Postgres, pinned to a dated tag and digest.
+	DefaultPostgresImage = "quay.io/sclorg/postgresql-16-c9s:20261202@sha256:25837922bc9dd86c3d77214079a6c9aaffea63443ad9a649f1bf2151c740d457"
 	// FieldManager is the SSA field manager for owned objects.
 	FieldManager = "apme-operator"
 )
