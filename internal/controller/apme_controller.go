@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -145,7 +146,7 @@ func (r *ApmeReconciler) ensureAll(ctx context.Context, cr *apmev1alpha1.Apme, d
 	if err := r.applyCore(ctx, cr, d); err != nil {
 		return false, err
 	}
-	leftover, err := r.ensureDatabase(ctx, cr, d)
+	tlsHash, leftover, err := r.ensureDatabase(ctx, cr, d)
 	if err != nil {
 		return leftover, err
 	}
@@ -155,7 +156,7 @@ func (r *ApmeReconciler) ensureAll(ctx context.Context, cr *apmev1alpha1.Apme, d
 	if err := r.ensureProxyAdminToken(ctx, cr, d); err != nil {
 		return leftover, err
 	}
-	return leftover, r.applyWorkload(ctx, cr, d)
+	return leftover, r.applyWorkload(ctx, cr, d, tlsHash)
 }
 
 func (r *ApmeReconciler) applyCore(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
@@ -171,29 +172,32 @@ func (r *ApmeReconciler) applyCore(ctx context.Context, cr *apmev1alpha1.Apme, d
 	return nil
 }
 
-func (r *ApmeReconciler) ensureDatabase(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) (bool, error) {
+func (r *ApmeReconciler) ensureDatabase(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) (string, bool, error) {
 	if d.DatabaseMode != apmev1alpha1.DatabaseManaged {
-		return r.managedPostgresExists(ctx, d), nil
+		return "", r.managedPostgresExists(ctx, d), nil
 	}
-	if err := r.ensurePostgresTLS(ctx, cr, d); err != nil {
-		return false, err
+	tlsHash, err := r.ensurePostgresTLS(ctx, cr, d)
+	if err != nil {
+		return "", false, err
 	}
 	if err := r.ensurePostgresSecret(ctx, cr, d); err != nil {
-		return false, err
+		return "", false, err
 	}
 	if err := r.apply(ctx, cr, postgres.SSLConfigMap(d)); err != nil {
-		return false, err
+		return "", false, err
 	}
-	if err := r.apply(ctx, cr, postgres.StatefulSet(d)); err != nil {
-		return false, err
+	if err := r.apply(ctx, cr, postgres.StatefulSet(d, tlsHash)); err != nil {
+		return "", false, err
 	}
 	if err := r.apply(ctx, cr, manifests.PostgresService(d)); err != nil {
-		return false, err
+		return "", false, err
 	}
 	if d.NetworkPolicy {
-		return false, r.apply(ctx, cr, manifests.PostgresNetworkPolicy(d))
+		if err := r.apply(ctx, cr, manifests.PostgresNetworkPolicy(d)); err != nil {
+			return "", false, err
+		}
 	}
-	return false, nil
+	return tlsHash, false, nil
 }
 
 func (r *ApmeReconciler) ensureAbbenay(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
@@ -216,7 +220,7 @@ func (r *ApmeReconciler) ensureAbbenay(ctx context.Context, cr *apmev1alpha1.Apm
 	return nil
 }
 
-func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
+func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired, tlsHash string) error {
 	// Remove disabled exposure before rolling the UI.
 	if !d.IngressEnabled {
 		if err := r.deleteOwnedIngress(ctx, cr, d); err != nil {
@@ -241,8 +245,12 @@ func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apm
 			return fmt.Errorf("galaxy proxy CA ConfigMap %q key %q must contain PEM certificates", d.GalaxyCAConfigMap, d.GalaxyCAKey)
 		}
 	}
-	sum := manifests.Checksum(d.DatabaseSecretName, d.DatabaseSecretKey, d.PostgresTLSSecretName,
-		d.AbbenayTokenName, d.ProxyAdminTokenName, string(proxyToken.Data[d.ProxyAdminTokenKey]), d.Version, caBundle)
+	checksumParts := []string{d.DatabaseSecretName, d.DatabaseSecretKey, d.PostgresTLSSecretName,
+		d.AbbenayTokenName, d.ProxyAdminTokenName, string(proxyToken.Data[d.ProxyAdminTokenKey]), d.Version, caBundle}
+	if tlsHash != "" {
+		checksumParts = append(checksumParts, tlsHash)
+	}
+	sum := manifests.Checksum(checksumParts...)
 	objs := []client.Object{
 		manifests.Deployment(d, sum),
 		manifests.EngineService(d),
@@ -315,6 +323,13 @@ func (r *ApmeReconciler) ensurePostgresSecret(ctx context.Context, owner *apmev1
 	if !apierrors.IsNotFound(err) {
 		return err
 	}
+	retained, err := r.retainedManagedPostgresState(ctx, d)
+	if err != nil {
+		return err
+	}
+	if retained != "" {
+		return fmt.Errorf("postgres credentials secret %q is missing but managed Postgres state still exists (%s); refusing to generate a new password that would not match the retained database. Restore the existing Secret or delete the retained Postgres StatefulSet/PVC before retrying", d.DatabaseSecretName, retained)
+	}
 	sec, err := postgres.NewSecret(d)
 	if err != nil {
 		return err
@@ -323,6 +338,28 @@ func (r *ApmeReconciler) ensurePostgresSecret(ctx context.Context, owner *apmev1
 		return err
 	}
 	return r.Create(ctx, sec)
+}
+
+func (r *ApmeReconciler) retainedManagedPostgresState(ctx context.Context, d resolve.Desired) (string, error) {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	sts := &appsv1.StatefulSet{}
+	stsName := d.Name + "-postgres"
+	if err := reader.Get(ctx, types.NamespacedName{Name: stsName, Namespace: d.Namespace}, sts); err == nil {
+		return fmt.Sprintf("StatefulSet %q", stsName), nil
+	} else if !apierrors.IsNotFound(err) {
+		return "", err
+	}
+	pvcName := "data-" + d.Name + "-postgres-0"
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := reader.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: d.Namespace}, pvc); err == nil {
+		return fmt.Sprintf("retained PVC %q", pvcName), nil
+	} else if !apierrors.IsNotFound(err) {
+		return "", err
+	}
+	return "", nil
 }
 
 func (r *ApmeReconciler) ensurePostgresURLTLS(ctx context.Context, sec *corev1.Secret) error {
@@ -344,29 +381,66 @@ func (r *ApmeReconciler) ensurePostgresURLTLS(ctx context.Context, sec *corev1.S
 	return r.Update(ctx, sec)
 }
 
-func (r *ApmeReconciler) ensurePostgresTLS(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
+func (r *ApmeReconciler) ensurePostgresTLS(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) (string, error) {
 	existing := &corev1.Secret{}
 	err := r.Get(ctx, types.NamespacedName{Name: d.PostgresTLSSecretName, Namespace: d.Namespace}, existing)
 	if err == nil {
-		if !postgres.HasTLSMaterial(existing) {
-			return fmt.Errorf("postgres TLS secret %q must contain tls.crt, tls.key, and ca.crt", d.PostgresTLSSecretName)
+		now := time.Now()
+		info, validateErr := postgres.ValidateTLSSecret(d, existing)
+		if validateErr == nil {
+			if d.GeneratePostgresTLS && info.RenewalDue(now) {
+				return r.replaceGeneratedPostgresTLS(ctx, owner, d, existing)
+			}
+			if d.GeneratePostgresTLS {
+				if _, ok := existing.Data["ca.key"]; ok {
+					delete(existing.Data, "ca.key")
+					existing.StringData = nil
+					if err := r.Update(ctx, existing); err != nil {
+						return "", err
+					}
+				}
+			}
+			return postgres.TLSMaterialHash(existing), nil
 		}
-		return nil
+		if d.GeneratePostgresTLS && errors.Is(validateErr, postgres.ErrTLSExpired) {
+			return r.replaceGeneratedPostgresTLS(ctx, owner, d, existing)
+		}
+		return "", validateErr
 	}
 	if !apierrors.IsNotFound(err) {
-		return err
+		return "", err
 	}
 	if !d.GeneratePostgresTLS {
-		return fmt.Errorf("postgres TLS secret %q not found", d.PostgresTLSSecretName)
+		return "", fmt.Errorf("postgres TLS secret %q not found", d.PostgresTLSSecretName)
 	}
 	sec, err := postgres.NewTLSSecret(d)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := controllerutil.SetControllerReference(owner, sec, r.Scheme); err != nil {
-		return err
+		return "", err
 	}
-	return r.Create(ctx, sec)
+	if err := r.Create(ctx, sec); err != nil {
+		return "", err
+	}
+	return postgres.TLSMaterialHash(sec), nil
+}
+
+func (r *ApmeReconciler) replaceGeneratedPostgresTLS(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired, existing *corev1.Secret) (string, error) {
+	sec, err := postgres.NewTLSSecret(d)
+	if err != nil {
+		return "", err
+	}
+	if err := controllerutil.SetControllerReference(owner, existing, r.Scheme); err != nil {
+		return "", err
+	}
+	existing.Type = sec.Type
+	existing.StringData = nil
+	existing.Data = sec.Data
+	if err := r.Update(ctx, existing); err != nil {
+		return "", err
+	}
+	return postgres.TLSMaterialHash(sec), nil
 }
 
 func (r *ApmeReconciler) ensureAbbenayToken(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
