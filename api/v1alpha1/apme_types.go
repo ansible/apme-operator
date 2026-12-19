@@ -87,7 +87,7 @@ type ApmeSpec struct {
 	// +optional
 	Database DatabaseSpec `json:"database,omitempty"`
 
-	// Storage sizes for sessions and Galaxy proxy cache PVCs.
+	// Storage configures PVCs for sessions, Galaxy proxy cache, and Gateway Git fetches.
 	// +optional
 	Storage StorageSpec `json:"storage,omitempty"`
 
@@ -213,12 +213,18 @@ type PostgresTLSSpec struct {
 	SecretName string `json:"secretName,omitempty"`
 }
 
-// StorageSpec is APME pod PVC sizes for sessions and Galaxy proxy cache.
+// StorageSpec configures APME pod storage.
 type StorageSpec struct {
 	// +optional
 	Sessions PVCSpec `json:"sessions,omitempty"`
 	// +optional
 	ProxyCache PVCSpec `json:"proxyCache,omitempty"`
+	// GitFetchClaimName references an existing PVC in the Apme namespace for Gateway Git fetches.
+	// It must expose a dedicated, writable tmpfs with kernel limits of at most 512 MiB and 65536 inodes.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$`
+	// +optional
+	GitFetchClaimName string `json:"gitFetchClaimName,omitempty"`
 }
 
 // PVCSpec is size + optional storage class.

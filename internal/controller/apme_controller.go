@@ -45,8 +45,7 @@ const (
 // ApmeReconciler reconciles an Apme object.
 type ApmeReconciler struct {
 	client.Client
-	// APIReader is an uncached reader (manager GetAPIReader). Used for Pod
-	// diagnostics so listing Pods does not start a cluster-wide informer.
+	// APIReader is the uncached reader for Pod diagnostics and PVC rollout checks.
 	APIReader   client.Reader
 	Scheme      *runtime.Scheme
 	HasRouteAPI bool
@@ -98,6 +97,13 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := resolve.ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
 		return r.fail(ctx, cr, d, err)
 	}
+	if err := r.checkGitFetchClaim(ctx, d); err != nil {
+		if statusErr := r.patchStatus(ctx, cr, d, false, err); statusErr != nil {
+			return ctrl.Result{}, statusErr
+		}
+		// A standalone PVC does not trigger the owned-resource watch.
+		return ctrl.Result{RequeueAfter: requeueStatus}, nil
+	}
 	leftoverPG, err := r.ensureAll(ctx, cr, d)
 	if err != nil {
 		return r.fail(ctx, cr, d, err)
@@ -108,6 +114,31 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: requeueStatus}, nil
+}
+
+func (r *ApmeReconciler) checkGitFetchClaim(ctx context.Context, d resolve.Desired) error {
+	if d.GitFetchClaimName == "" {
+		return nil
+	}
+	key := types.NamespacedName{Name: d.GitFetchClaimName, Namespace: d.Namespace}
+	claim := &corev1.PersistentVolumeClaim{}
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	if err := reader.Get(ctx, key, claim); err != nil {
+		return fmt.Errorf("load PVC %s for spec.storage.gitFetchClaimName: %w", key, err)
+	}
+	if !claim.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("PVC %s for spec.storage.gitFetchClaimName is being deleted", key)
+	}
+	if claim.Status.Phase == corev1.ClaimLost {
+		return fmt.Errorf("PVC %s for spec.storage.gitFetchClaimName has lost its backing volume", key)
+	}
+	if claim.Spec.VolumeMode != nil && *claim.Spec.VolumeMode != corev1.PersistentVolumeFilesystem {
+		return fmt.Errorf("PVC %s for spec.storage.gitFetchClaimName must use Filesystem volume mode", key)
+	}
+	return nil
 }
 
 func (r *ApmeReconciler) ensureAll(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) (bool, error) {

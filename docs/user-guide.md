@@ -82,7 +82,7 @@ Samples in-repo:
 | `exposure.apiBaseURL` | Browser-facing origin of the Gateway API in headless mode (`components.ui: false`). **Required** when headless Route or Ingress exposure is enabled; ignored when UI is on |
 | `plugins` | Optional third-party Plugin sidecars; omitted/empty = none (see below) |
 | `database` | Managed Postgres unless `connectionSecretRef.name` is set |
-| `storage` | PVC sizes for sessions and Galaxy proxy cache |
+| `storage` | PVC sizes for sessions and Galaxy proxy cache, and an optional existing claim for Gateway Git fetches |
 | `galaxyProxy.tls` | Default collection-download verification and optional Hub CA ConfigMap |
 | `exposure.route` | **Opt-in** (`enabled: false` by default); needs an HTTPS `uiBaseURL` (or `apiBaseURL` when headless) with a DNS hostname. The Route host is derived from that origin |
 | `exposure.ingress` | Optional vanilla Kubernetes Ingress. The Ingress host is derived from the active origin; an IP origin produces a hostless Ingress |
@@ -91,6 +91,31 @@ Samples in-repo:
 | `networkPolicy` | Enabled by default |
 
 Full schema: [`api/v1alpha1/apme_types.go`](../api/v1alpha1/apme_types.go) and the generated CRD under `config/crd/`.
+
+### Gateway Git fetch storage
+
+Scans that fetch Git-based requirements need bounded temporary storage. Set
+`spec.storage.gitFetchClaimName` to an existing PVC in the `Apme` namespace.
+The operator mounts it in the Gateway at `/run/apme-git` and sets
+`APME_GIT_FETCH_ROOT` to that path.
+
+```yaml
+spec:
+  storage:
+    gitFetchClaimName: apme-git-fetch
+```
+
+Provision a claim dedicated to this deployment. Its filesystem must appear in
+the Gateway as a writable tmpfs mount with positive kernel-enforced limits of
+at most **512 MiB** and **65,536 inodes**. A PVC's requested capacity alone
+cannot enforce these limits. A memory-backed `emptyDir` supports a size limit
+but cannot set an inode limit. Ensure the mount is writable by the Gateway's
+runtime UID or group and account for the tmpfs in the Gateway's memory budget.
+Create the claim before setting the reference. The operator checks the claim's
+existence, volume mode, and lifecycle state before updating the Deployment.
+The replacement APME pod waits for Kubernetes to bind and mount the claim.
+The Gateway checks the mount and limits when it fetches Git requirements.
+See the [APME Git fetch storage requirements](https://github.com/ansible/apme/blob/v2026.12.2/docs/guides/SAFE_GIT_FETCH.md#temporary-storage).
 
 ### Images and tags
 

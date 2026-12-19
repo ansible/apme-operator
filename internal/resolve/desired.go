@@ -130,6 +130,7 @@ type Desired struct {
 	SessionsStorageClass   string
 	ProxyCacheSize         resource.Quantity
 	ProxyCacheStorageClass string
+	GitFetchClaimName      string
 
 	RouteEnabled                       bool
 	RouteHost                          string
@@ -226,6 +227,7 @@ func From(cr *apmev1alpha1.Apme) Desired {
 	d.SessionsStorageClass = cr.Spec.Storage.Sessions.StorageClass
 	d.ProxyCacheSize = qtyOr(cr.Spec.Storage.ProxyCache.Size, "10Gi")
 	d.ProxyCacheStorageClass = cr.Spec.Storage.ProxyCache.StorageClass
+	d.GitFetchClaimName = cr.Spec.Storage.GitFetchClaimName
 
 	if cr.Spec.Database.ConnectionSecretRef.Name != "" {
 		d.DatabaseMode = apmev1alpha1.DatabaseExternal
