@@ -181,8 +181,9 @@ Quick reference for this repo — not exhaustive.
   (e.g. `apme-primary` → `apme-engine`).
 - **OpenShift Routes**: UI + API may share one host (`/api/v1` path on gateway when the UI is enabled; `/` when headless).
   Setting the derived Route host needs `routes/custom-host` RBAC on the operator ServiceAccount.
-- **Pod security**: manager and operand pods target restricted / arbitrary UID
-  (UBI minimal, `runAsNonRoot`, drop ALL caps, no privileged).
+- **Pod security**: manager and operand pods are hardened (UBI minimal, drop ALL
+  caps, no privileged, no privilege escalation). Operand images may use
+  non-numeric `USER` names, so only set `runAsNonRoot` with a numeric non-root UID.
 - **Controller memory**: manager Deployment needs enough limit for
   controller-runtime informers (512Mi lab default); 128Mi OOMs at startup.
 - **Makefile-only gates**: use `make lint` / `make test` in docs and CI, not

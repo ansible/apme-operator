@@ -92,6 +92,22 @@ Samples in-repo:
 
 Full schema: [`api/v1alpha1/apme_types.go`](../api/v1alpha1/apme_types.go) and the generated CRD under `config/crd/`.
 
+## Pod security
+
+Operand containers run with a hardened security context: `RuntimeDefault`
+seccomp, `allowPrivilegeEscalation: false`, and all Linux capabilities dropped.
+Operand pods disable ServiceAccount token automount. Managed Postgres uses the
+dedicated `<name>` ServiceAccount, and `fsGroup` is left unset so OpenShift SCCs
+can assign the namespace range.
+
+The operator does not force `runAsNonRoot` or a numeric `runAsUser`. Without a
+known numeric non-root UID, kubelet rejects `runAsNonRoot: true` for images whose
+`USER` is non-numeric (the default Abbenay image declares `USER abbenay`) and
+could break custom plugin or Postgres images that expect another user. Clusters
+that enforce the restricted Pod Security Standard should pair these pods with an
+admission policy or image/user contract that supplies a compatible numeric
+non-root UID.
+
 ### Gateway Git fetch storage
 
 Git-hosted collection and role requirements are disabled by default. Before

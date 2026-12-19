@@ -267,7 +267,7 @@ func (r *ApmeReconciler) cleanupDisabledNetworkPolicies(ctx context.Context, own
 }
 
 func (r *ApmeReconciler) deleteOwned(ctx context.Context, owner *apmev1alpha1.Apme, obj client.Object) error {
-	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if !metav1.IsControlledBy(obj, owner) {

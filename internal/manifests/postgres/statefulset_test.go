@@ -5,11 +5,16 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	apmev1alpha1 "github.com/ansible/apme-operator/api/v1alpha1"
+	"github.com/ansible/apme-operator/internal/resolve"
 )
 
-func TestStatefulSetRestrictedPodSecurity(t *testing.T) {
+func TestStatefulSetHardenedPodSecurity(t *testing.T) {
 	d := testDesired()
 	d.DatabaseSecretName = "apme-postgres"
+	d.PostgresImage = apmev1alpha1.DefaultPostgresImage
 	sts := StatefulSet(d)
 	pod := sts.Spec.Template.Spec
 	if pod.ServiceAccountName != d.Name {
@@ -19,24 +24,64 @@ func TestStatefulSetRestrictedPodSecurity(t *testing.T) {
 		t.Fatal("automountServiceAccountToken must be false")
 	}
 	if pod.SecurityContext == nil ||
-		pod.SecurityContext.RunAsNonRoot == nil || !*pod.SecurityContext.RunAsNonRoot ||
-		pod.SecurityContext.SeccompProfile == nil || pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		pod.SecurityContext.RunAsNonRoot != nil ||
+		pod.SecurityContext.RunAsUser != nil ||
+		pod.SecurityContext.SeccompProfile == nil ||
+		pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Fatalf("pod security context = %+v", pod.SecurityContext)
 	}
 	for _, c := range append(append([]corev1.Container{}, pod.InitContainers...), pod.Containers...) {
-		if err := validateRestrictedContainer(c); err != nil {
+		if c.Image != apmev1alpha1.DefaultPostgresImage {
+			t.Fatalf("container %s image = %q, want %q", c.Name, c.Image, apmev1alpha1.DefaultPostgresImage)
+		}
+		if err := validateHardenedContainer(c); err != nil {
 			t.Fatalf("container %s: %v", c.Name, err)
 		}
 	}
 }
 
-func validateRestrictedContainer(c corev1.Container) error {
+func TestStatefulSetCustomPostgresImageSecurityContext(t *testing.T) {
+	const customImage = "registry.example/team/postgres:16-custom"
+	cr := &apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default"},
+		Spec: apmev1alpha1.ApmeSpec{
+			Database: apmev1alpha1.DatabaseSpec{
+				Postgres: apmev1alpha1.PostgresSpec{Image: customImage},
+			},
+		},
+	}
+	d := resolve.From(cr)
+	if d.PostgresImage != customImage {
+		t.Fatalf("PostgresImage = %q, want %q", d.PostgresImage, customImage)
+	}
+	sts := StatefulSet(d)
+	pod := sts.Spec.Template.Spec
+	if pod.SecurityContext == nil || pod.SecurityContext.RunAsNonRoot != nil || pod.SecurityContext.RunAsUser != nil {
+		t.Fatalf("pod security context = %+v", pod.SecurityContext)
+	}
+	for _, c := range append(append([]corev1.Container{}, pod.InitContainers...), pod.Containers...) {
+		if c.Image != customImage {
+			t.Fatalf("container %s image = %q, want %q", c.Name, c.Image, customImage)
+		}
+		if c.SecurityContext == nil || c.SecurityContext.RunAsNonRoot != nil || c.SecurityContext.RunAsUser != nil {
+			t.Fatalf("container %s security context = %+v", c.Name, c.SecurityContext)
+		}
+		if err := validateHardenedContainer(c); err != nil {
+			t.Fatalf("container %s: %v", c.Name, err)
+		}
+	}
+}
+
+func validateHardenedContainer(c corev1.Container) error {
 	if c.SecurityContext == nil {
 		return fmt.Errorf("nil SecurityContext")
 	}
 	sc := c.SecurityContext
-	if sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot {
-		return fmt.Errorf("runAsNonRoot must be true")
+	if sc.RunAsNonRoot != nil {
+		return fmt.Errorf("runAsNonRoot must not be forced without a numeric non-root UID")
+	}
+	if sc.RunAsUser != nil {
+		return fmt.Errorf("runAsUser must not be forced")
 	}
 	if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
 		return fmt.Errorf("allowPrivilegeEscalation must be false")

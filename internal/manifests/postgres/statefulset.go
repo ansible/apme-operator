@@ -131,13 +131,13 @@ func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           d.Name,
 					AutomountServiceAccountToken: &automount,
-					SecurityContext:              containers.RestrictedPodSecurityContext(),
+					SecurityContext:              containers.HardenedPodSecurityContext(),
 					ImagePullSecrets:             d.PullSecrets,
 					InitContainers: []corev1.Container{{
 						Name:            "postgres-tls-perms",
 						Image:           d.PostgresImage,
 						ImagePullPolicy: corev1.PullIfNotPresent,
-						SecurityContext: containers.RestrictedSecurityContext(),
+						SecurityContext: containers.HardenedSecurityContext(),
 						Command: []string{"/bin/sh", "-c",
 							"cp /tls-src/tls.crt /tls-src/tls.key /certs/ && chmod 600 /certs/tls.key && chmod 644 /certs/tls.crt",
 						},
@@ -149,7 +149,7 @@ func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
 					Containers: []corev1.Container{{
 						Name:            "postgres",
 						Image:           d.PostgresImage,
-						SecurityContext: containers.RestrictedSecurityContext(),
+						SecurityContext: containers.HardenedSecurityContext(),
 						Ports:           []corev1.ContainerPort{{Name: "postgres", ContainerPort: 5432}},
 						Env: []corev1.EnvVar{
 							secretEnv("POSTGRESQL_USER", d.DatabaseSecretName, "username"),

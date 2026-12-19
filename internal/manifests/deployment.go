@@ -138,7 +138,7 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           d.Name,
 					AutomountServiceAccountToken: &automount,
-					SecurityContext:              containers.RestrictedPodSecurityContext(),
+					SecurityContext:              containers.HardenedPodSecurityContext(),
 					ImagePullSecrets:             d.PullSecrets,
 					InitContainers:               inits,
 					Containers:                   cs,

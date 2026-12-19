@@ -161,7 +161,7 @@ func TestPluginContainer(t *testing.T) {
 	}
 }
 
-func TestContainersUseRestrictedSecurityContext(t *testing.T) {
+func TestContainersUseHardenedSecurityContext(t *testing.T) {
 	d := resolve.Desired{
 		Name:             "apme",
 		Namespace:        "default",
@@ -189,20 +189,24 @@ func TestContainersUseRestrictedSecurityContext(t *testing.T) {
 		InitAbbenayConfig(d),
 	}
 	for _, c := range cases {
-		if err := ValidateRestrictedContainer(c); err != nil {
+		if err := ValidateHardenedContainer(c); err != nil {
 			t.Fatalf("container %s: %v", c.Name, err)
 		}
 	}
 }
 
-// ValidateRestrictedContainer checks the restricted Pod Security fields shared by all operands.
-func ValidateRestrictedContainer(c corev1.Container) error {
+// ValidateHardenedContainer checks the shared operand hardening fields and
+// verifies that runAsNonRoot is not forced without a numeric UID.
+func ValidateHardenedContainer(c corev1.Container) error {
 	if c.SecurityContext == nil {
 		return fmt.Errorf("nil SecurityContext")
 	}
 	sc := c.SecurityContext
-	if sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot {
-		return fmt.Errorf("runAsNonRoot must be true")
+	if sc.RunAsNonRoot != nil {
+		return fmt.Errorf("runAsNonRoot must not be forced without a numeric non-root UID")
+	}
+	if sc.RunAsUser != nil {
+		return fmt.Errorf("runAsUser must not be forced")
 	}
 	if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
 		return fmt.Errorf("allowPrivilegeEscalation must be false")
