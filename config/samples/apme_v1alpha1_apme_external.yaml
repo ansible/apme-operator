@@ -6,17 +6,14 @@ metadata:
 spec:
   version: "2026.12.2"
   replicas: 1
-  # Browser origin of the RHDH Local UI (required while the UI is on).
-  backstage:
-    baseURL: https://apme-external.apps.example.com
   database:
     connectionSecretRef:
       name: apme-external-db
       key: database-url
   exposure:
+    # Browser origin of the RHDH Local UI; also selects the Route hostname.
+    uiBaseURL: https://apme-external.apps.example.com
     route:
       enabled: true
-      # Optional custom host; omit for the baseURL hostname.
-      # host: apme-external.apps.example.com
   abbenay:
     enabled: false

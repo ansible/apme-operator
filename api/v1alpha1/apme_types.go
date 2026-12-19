@@ -73,11 +73,6 @@ type ApmeSpec struct {
 	// +optional
 	Components ComponentsSpec `json:"components,omitempty"`
 
-	// Backstage configures the browser origin of the RHDH Local UI.
-	// Required whenever components.ui is enabled (the default).
-	// +optional
-	Backstage *BackstageSpec `json:"backstage,omitempty"`
-
 	// Plugins are optional third-party Plugin sidecars in the Simple pod.
 	// Omitted or empty means no plugin containers. Each entry uses an
 	// org-supplied image (not {registry}/apme-{name}:{version}).
@@ -139,19 +134,9 @@ type ComponentsSpec struct {
 	// +optional
 	DepAudit *bool `json:"depAudit,omitempty"`
 	// UI toggles the RHDH Local Backstage UI container. Defaults true;
-	// requires spec.backstage.baseURL when enabled.
+	// requires spec.exposure.uiBaseURL when enabled.
 	// +optional
 	UI *bool `json:"ui,omitempty"`
-}
-
-// BackstageSpec configures the RHDH Local UI origin. The UI ships guest
-// sign-in, so anyone who can reach the origin can use the instance.
-type BackstageSpec struct {
-	// BaseURL is the browser-facing origin, with a scheme and optional port.
-	// Set it to the Route or Ingress URL without a path or trailing slash.
-	// Required when components.ui is enabled (the default).
-	// +kubebuilder:validation:Pattern=`^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`
-	BaseURL string `json:"baseURL"`
 }
 
 // PluginSpec is one third-party Plugin sidecar in the Simple pod.
@@ -246,6 +231,21 @@ type PVCSpec struct {
 
 // ExposureSpec is Route (OCP) and Ingress (vanilla k8s).
 type ExposureSpec struct {
+	// UIBaseURL is the browser-facing origin of the RHDH Local UI, with a
+	// scheme and optional port. Set it without a path or trailing slash.
+	// Required when components.ui is enabled (the default). The managed
+	// Route/Ingress host is derived from its hostname.
+	// +kubebuilder:validation:Pattern=`^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`
+	// +optional
+	UIBaseURL string `json:"uiBaseURL,omitempty"`
+	// APIBaseURL is the browser-facing origin for the Gateway API when
+	// components.ui is disabled (headless). Required when headless Route or
+	// Ingress exposure is enabled. Ignored when components.ui is enabled.
+	// Set it without a path or trailing slash; the managed Route/Ingress host
+	// is derived from its hostname.
+	// +kubebuilder:validation:Pattern=`^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`
+	// +optional
+	APIBaseURL string `json:"apiBaseURL,omitempty"`
 	// +optional
 	Route RouteSpec `json:"route,omitempty"`
 	// +optional
@@ -253,17 +253,14 @@ type ExposureSpec struct {
 }
 
 // RouteSpec is the OpenShift Route. Enabled defaults false: Routes are
-// created only on explicit opt-in because the Backstage UI pins its origin.
+// created only on explicit opt-in because the UI/API origin is explicit.
 type RouteSpec struct {
 	// Enabled defaults false. When true the operator creates <name>-ui and
-	// <name>-api Routes, which requires an HTTPS spec.backstage.baseURL with
-	// a DNS hostname (or components.ui: false for an API-only Route).
+	// <name>-api Routes. With the UI enabled this requires an HTTPS
+	// spec.exposure.uiBaseURL with a DNS hostname; headless requires an HTTPS
+	// spec.exposure.apiBaseURL with a DNS hostname.
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
-	// Host is an optional custom Route hostname. When empty, OpenShift assigns
-	// a default host (requires routes/custom-host only when Host is set).
-	// +optional
-	Host string `json:"host,omitempty"`
 	// +optional
 	TLS RouteTLSSpec `json:"tls,omitempty"`
 }
@@ -278,14 +275,14 @@ type RouteTLSSpec struct {
 	InsecureEdgeTerminationPolicy string `json:"insecureEdgeTerminationPolicy,omitempty"`
 }
 
-// IngressSpec is optional vanilla Kubernetes Ingress.
+// IngressSpec is optional vanilla Kubernetes Ingress. The managed host is
+// derived from spec.exposure.uiBaseURL (UI) or spec.exposure.apiBaseURL
+// (headless); an IP origin produces a hostless Ingress.
 type IngressSpec struct {
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 	// +optional
 	ClassName string `json:"className,omitempty"`
-	// +optional
-	Host string `json:"host,omitempty"`
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 	// +optional

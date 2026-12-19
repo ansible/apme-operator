@@ -360,9 +360,9 @@ func UI(d resolve.Desired) corev1.Container {
 		ImagePullPolicy: pull(d),
 		SecurityContext: emptySC(),
 		Env: withProxy([]corev1.EnvVar{
-			{Name: "APP_CONFIG_app_baseUrl", Value: d.BackstageBaseURL},
-			{Name: "APP_CONFIG_backend_baseUrl", Value: d.BackstageBaseURL},
-			{Name: "APP_CONFIG_backend_cors_origin", Value: d.BackstageBaseURL},
+			{Name: "APP_CONFIG_app_baseUrl", Value: d.UIBaseURL},
+			{Name: "APP_CONFIG_backend_baseUrl", Value: d.UIBaseURL},
+			{Name: "APP_CONFIG_backend_cors_origin", Value: d.UIBaseURL},
 		}, d),
 		Ports:          []corev1.ContainerPort{{Name: "ui-http", ContainerPort: 8081}},
 		StartupProbe:   startupProbe,

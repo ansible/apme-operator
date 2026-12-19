@@ -89,9 +89,11 @@ type Desired struct {
 	CollectionHealth bool
 	DepAudit         bool
 	UI               bool
-	// BackstageBaseURL is the validated browser origin of the UI.
-	// Empty only when the UI is disabled.
-	BackstageBaseURL string
+	// UIBaseURL is the validated browser origin of the UI.
+	UIBaseURL string
+	// APIBaseURL is the validated browser origin of the Gateway API in
+	// headless mode (components.ui: false). Ignored when UI is enabled.
+	APIBaseURL string
 
 	Plugins []ResolvedPlugin
 
@@ -182,19 +184,16 @@ func From(cr *apmev1alpha1.Apme) Desired {
 		AbbenayConfigMap:     cr.Spec.Abbenay.ConfigMapRef.Name,
 		NetworkPolicy:        defaultTrue(cr.Spec.NetworkPolicy.Enabled),
 		Resources:            cr.Spec.Resources,
-		RouteHost:            cr.Spec.Exposure.Route.Host,
+		UIBaseURL:            cr.Spec.Exposure.UIBaseURL,
+		APIBaseURL:           cr.Spec.Exposure.APIBaseURL,
 		IngressEnabled:       cr.Spec.Exposure.Ingress.Enabled,
 		IngressClassName:     cr.Spec.Exposure.Ingress.ClassName,
-		IngressHost:          cr.Spec.Exposure.Ingress.Host,
 		IngressAnnotations:   cr.Spec.Exposure.Ingress.Annotations,
 		IngressTLSSecretName: cr.Spec.Exposure.Ingress.TLSSecretName,
 	}
 
 	if d.Version == "" {
 		d.Version = apmev1alpha1.DefaultVersion
-	}
-	if d.UI && cr.Spec.Backstage != nil {
-		d.BackstageBaseURL = cr.Spec.Backstage.BaseURL
 	}
 	if ref := cr.Spec.GalaxyProxy.TLS.CABundleConfigMapRef; ref != nil {
 		d.GalaxyCAConfigMap = ref.Name
@@ -349,33 +348,48 @@ func (d Desired) GatewayPath() string {
 	return "/api/v1"
 }
 
-// ResolveBackstageExposure validates the browser origin and defaults managed hosts to its DNS name.
-func (d *Desired) ResolveBackstageExposure() error {
-	if d.BackstageBaseURL == "" {
+// ExposureBaseURL returns the configured browser-facing origin for the active UI/API mode.
+func (d Desired) ExposureBaseURL() string {
+	if d.UI {
+		return d.UIBaseURL
+	}
+	return d.APIBaseURL
+}
+
+// ResolveExposure validates the active browser origin and derives the managed Route/Ingress hosts.
+func (d *Desired) ResolveExposure() error {
+	originRaw := d.ExposureBaseURL()
+	if originRaw == "" {
 		return nil
 	}
-	origin, err := url.Parse(d.BackstageBaseURL)
+	field := "spec.exposure.uiBaseURL"
+	if !d.UI {
+		field = "spec.exposure.apiBaseURL"
+	}
+	origin, err := url.Parse(originRaw)
 	if err != nil {
-		return fmt.Errorf("spec.backstage.baseURL is not a valid URL")
+		return fmt.Errorf("%s is not a valid URL", field)
 	}
 	if port := origin.Port(); port != "" {
 		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-			return fmt.Errorf("spec.backstage.baseURL port must be between 1 and 65535")
+			return fmt.Errorf("%s port must be between 1 and 65535", field)
 		}
 	}
 	origin.Host = strings.ToLower(origin.Host)
 	host := origin.Hostname()
+	d.RouteHost = ""
+	d.IngressHost = ""
 	if net.ParseIP(host) == nil {
 		if problems := validation.IsDNS1123Subdomain(host); len(problems) != 0 {
-			return fmt.Errorf("spec.backstage.baseURL host must be a DNS name or an IP address")
+			return fmt.Errorf("%s host must be a DNS name or an IP address", field)
 		}
-		if d.RouteHost == "" {
-			d.RouteHost = host
-		}
-		if d.IngressHost == "" {
-			d.IngressHost = host
-		}
+		d.RouteHost = host
+		d.IngressHost = host
 	}
-	d.BackstageBaseURL = origin.String()
+	if d.UI {
+		d.UIBaseURL = origin.String()
+	} else {
+		d.APIBaseURL = origin.String()
+	}
 	return nil
 }

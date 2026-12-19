@@ -21,8 +21,8 @@ func TestFromManagedDefaults(t *testing.T) {
 	if !d.UI || !d.Gitleaks || d.Abbenay {
 		t.Fatalf("components ui=%v gitleaks=%v abbenay=%v", d.UI, d.Gitleaks, d.Abbenay)
 	}
-	if d.BackstageBaseURL != "" {
-		t.Fatalf("backstage baseURL=%q", d.BackstageBaseURL)
+	if d.UIBaseURL != "" || d.APIBaseURL != "" {
+		t.Fatalf("baseURLs backstage=%q api=%q", d.UIBaseURL, d.APIBaseURL)
 	}
 	if d.RouteEnabled {
 		t.Fatalf("RouteEnabled=%v, Routes are opt-in", d.RouteEnabled)
@@ -35,9 +35,10 @@ func TestFromManagedDefaults(t *testing.T) {
 	}
 }
 
-func TestResolveBackstageExposure(t *testing.T) {
+func TestResolveExposure(t *testing.T) {
 	tests := []struct {
 		origin     string
+		headless   bool
 		wantOrigin string
 		wantHost   string
 	}{
@@ -45,36 +46,61 @@ func TestResolveBackstageExposure(t *testing.T) {
 		{origin: "http://[::1]:8081", wantOrigin: "http://[::1]:8081"},
 		{origin: "https://apme.example.com:65536"},
 		{origin: "http://[:::]:8081"},
+		{origin: "https://api.example.com:8443", headless: true, wantOrigin: "https://api.example.com:8443", wantHost: "api.example.com"},
+		{origin: "http://192.0.2.10:8080", headless: true, wantOrigin: "http://192.0.2.10:8080"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.origin, func(t *testing.T) {
-			d := Desired{BackstageBaseURL: tt.origin}
-			err := d.ResolveBackstageExposure()
+			d := Desired{UI: !tt.headless}
+			if tt.headless {
+				d.APIBaseURL = tt.origin
+			} else {
+				d.UIBaseURL = tt.origin
+			}
+			err := d.ResolveExposure()
 			if tt.wantOrigin == "" {
 				if err == nil {
 					t.Fatal("expected the invalid origin to be rejected")
 				}
 				return
 			}
-			if err != nil || d.BackstageBaseURL != tt.wantOrigin || d.RouteHost != tt.wantHost || d.IngressHost != tt.wantHost {
-				t.Errorf("origin=%q route host=%q ingress host=%q error=%v", d.BackstageBaseURL, d.RouteHost, d.IngressHost, err)
+			gotOrigin := d.UIBaseURL
+			if tt.headless {
+				gotOrigin = d.APIBaseURL
+			}
+			if err != nil || gotOrigin != tt.wantOrigin || d.RouteHost != tt.wantHost || d.IngressHost != tt.wantHost {
+				t.Errorf("origin=%q route host=%q ingress host=%q error=%v", gotOrigin, d.RouteHost, d.IngressHost, err)
 			}
 		})
 	}
 }
 
-func TestFromBackstageOriginRequiresUI(t *testing.T) {
+func TestFromHeadlessAPIBaseURL(t *testing.T) {
+	off := false
 	cr := &apmev1alpha1.Apme{
 		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
-		Spec:       apmev1alpha1.ApmeSpec{Backstage: &apmev1alpha1.BackstageSpec{BaseURL: "https://apme.example.com"}},
+		Spec: apmev1alpha1.ApmeSpec{
+			Components: apmev1alpha1.ComponentsSpec{UI: &off},
+			Exposure:   apmev1alpha1.ExposureSpec{APIBaseURL: "https://api.example.com"},
+		},
 	}
-	if d := From(cr); d.BackstageBaseURL != "https://apme.example.com" {
-		t.Fatalf("baseURL=%q", d.BackstageBaseURL)
+	if d := From(cr); d.APIBaseURL != "https://api.example.com" || d.ExposureBaseURL() != "https://api.example.com" {
+		t.Fatalf("apiBaseURL=%q active=%q", d.APIBaseURL, d.ExposureBaseURL())
+	}
+}
+
+func TestFromUIBaseURLOnlyActiveWithUI(t *testing.T) {
+	cr := &apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+		Spec:       apmev1alpha1.ApmeSpec{Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "https://apme.example.com"}},
+	}
+	if d := From(cr); d.ExposureBaseURL() != "https://apme.example.com" {
+		t.Fatalf("active=%q", d.ExposureBaseURL())
 	}
 	off := false
 	cr.Spec.Components.UI = &off
-	if d := From(cr); d.BackstageBaseURL != "" {
-		t.Fatalf("headless baseURL=%q", d.BackstageBaseURL)
+	if d := From(cr); d.ExposureBaseURL() != "" {
+		t.Fatalf("headless active=%q", d.ExposureBaseURL())
 	}
 }
 

@@ -179,7 +179,7 @@ Quick reference for this repo — not exhaustive.
 - **Operand images**: `resolve.Desired.Image(component)` builds
   `{registry}/apme-{component}:{version}` — lab gitops may alias ImageStreams
   (e.g. `apme-primary` → `apme-engine`).
-- **OpenShift Routes**: UI + API may share one host (`/api` path on gateway).
+- **OpenShift Routes**: UI + API may share one host (`/api/v1` path on gateway when the UI is enabled; `/` when headless).
   Custom hosts need `routes/custom-host` RBAC on the operator ServiceAccount.
 - **Pod security**: manager and operand pods target restricted / arbitrary UID
   (UBI minimal, `runAsNonRoot`, drop ALL caps, no privileged).

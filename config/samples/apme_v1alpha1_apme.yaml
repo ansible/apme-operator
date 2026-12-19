@@ -10,8 +10,6 @@ spec:
   replicas: 1
   # Browser origin of the RHDH Local UI (components.ui defaults to true, so
   # this is required). Must be the URL users visit, without a path.
-  backstage:
-    baseURL: https://apme.apps.example.com
   # Optional additional trust for private Automation Hub downloads.
   # galaxyProxy:
   #   tls:
@@ -25,10 +23,9 @@ spec:
     depAudit: true
     ui: true
   exposure:
+    # Browser origin of the RHDH Local UI; also selects the Route hostname.
+    uiBaseURL: https://apme.apps.example.com
     route:
       enabled: true
-      # Optional: set a custom host (needs routes/custom-host RBAC).
-      # Omit host to reuse the baseURL hostname.
-      # host: apme.apps.example.com
   abbenay:
     enabled: false

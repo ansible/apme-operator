@@ -33,17 +33,21 @@ func TestRouteOmitsEmptyHost(t *testing.T) {
 	}
 }
 
-func TestRouteSetsCustomHost(t *testing.T) {
+func TestRouteSetsHostFromOrigin(t *testing.T) {
 	ui := true
 	d := resolve.From(&apmev1alpha1.Apme{
 		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default"},
 		Spec: apmev1alpha1.ApmeSpec{
 			Components: apmev1alpha1.ComponentsSpec{UI: &ui},
 			Exposure: apmev1alpha1.ExposureSpec{
-				Route: apmev1alpha1.RouteSpec{Enabled: true, Host: "apme.apps.example.com"},
+				UIBaseURL: "https://apme.apps.example.com",
+				Route:     apmev1alpha1.RouteSpec{Enabled: true},
 			},
 		},
 	})
+	if err := d.ResolveExposure(); err != nil {
+		t.Fatal(err)
+	}
 	rt := APIRoute(d)
 	host, found, err := unstructured.NestedString(rt.Object, "spec", "host")
 	if err != nil || !found {

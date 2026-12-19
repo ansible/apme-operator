@@ -55,7 +55,7 @@ kubectl create namespace apme --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -n apme -f config/samples/apme_v1alpha1_apme.yaml
 ```
 
-The sample sets `spec.backstage.baseURL` — the browser origin of the RHDH Local UI, which every UI-enabled `Apme` requires. Optionally set `spec.exposure.route.host` to a custom hostname (requires `routes/custom-host` on the operator SA, which the install manifests grant); by default the Route reuses the `baseURL` hostname.
+The sample sets `spec.exposure.uiBaseURL` — the browser origin of the RHDH Local UI, which every UI-enabled `Apme` requires. The managed Route/Ingress host is derived from that origin. For a headless API-only deployment set `components.ui: false` and `spec.exposure.apiBaseURL`; no UI container or UI ingress is created.
 
 Check status:
 

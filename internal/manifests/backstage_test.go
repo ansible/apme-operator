@@ -34,12 +34,15 @@ func TestUIDeploymentAndExposure(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default"},
 				Spec: apmev1alpha1.ApmeSpec{
 					Version:    "release",
-					Backstage:  &apmev1alpha1.BackstageSpec{BaseURL: origin},
 					Components: apmev1alpha1.ComponentsSpec{UI: tt.ui},
-					Exposure:   apmev1alpha1.ExposureSpec{Route: apmev1alpha1.RouteSpec{Enabled: tt.route}},
+					Exposure: apmev1alpha1.ExposureSpec{
+						UIBaseURL:  origin,
+						APIBaseURL: origin,
+						Route:      apmev1alpha1.RouteSpec{Enabled: tt.route},
+					},
 				},
 			})
-			if err := d.ResolveBackstageExposure(); err != nil {
+			if err := d.ResolveExposure(); err != nil {
 				t.Fatal(err)
 			}
 			if d.RouteEnabled != tt.route {

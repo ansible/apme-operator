@@ -8,9 +8,6 @@ metadata:
 spec:
   version: "2026.12.2"
   replicas: 1
-  # Browser origin of the RHDH Local UI (required while the UI is on).
-  backstage:
-    baseURL: https://apme.apps.example.com
   # Third-party Plugin sidecars (org-supplied images). Omitted/empty = none.
   # Engine discovers each via APME_PLUGIN_<NAME>_ADDRESS (ADR-042).
   plugins:
@@ -20,5 +17,7 @@ spec:
       # configMapRef:
       #   name: orgpolicy-data  # mounted read-only at /etc/apme-plugin
   exposure:
+    # Browser origin of the RHDH Local UI; also selects the Route hostname.
+    uiBaseURL: https://apme.apps.example.com
     route:
       enabled: true

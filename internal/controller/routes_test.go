@@ -39,18 +39,23 @@ func testDesired() resolve.Desired {
 		Spec: apmev1alpha1.ApmeSpec{
 			Components: apmev1alpha1.ComponentsSpec{UI: &ui},
 			Exposure: apmev1alpha1.ExposureSpec{
-				Route: apmev1alpha1.RouteSpec{Enabled: true, Host: "apme.apps.example.com"},
+				UIBaseURL: "https://apme.apps.example.com",
+				Route:     apmev1alpha1.RouteSpec{Enabled: true},
 			},
 		},
 	}
-	return resolve.From(cr)
+	d := resolve.From(cr)
+	if err := d.ResolveExposure(); err != nil {
+		panic(err)
+	}
+	return d
 }
 
-func TestPublicURLPreservesBackstageOrigin(t *testing.T) {
+func TestPublicURLPreservesExposureOrigin(t *testing.T) {
 	const origin = "http://apme.example.com:8081"
 	d := testDesired()
 	d.IngressEnabled = true
-	d.BackstageBaseURL = origin
+	d.UIBaseURL = origin
 	r := &ApmeReconciler{}
 	if got := r.publicURL(context.Background(), d); got != origin {
 		t.Errorf("public URL = %q, want %q", got, origin)
@@ -76,11 +81,11 @@ func TestDeleteOwnedIngress(t *testing.T) {
 	g.Expect(apierrors.IsNotFound(r.Get(ctx, key, ingress))).To(BeTrue())
 }
 
-func TestBackstageRequiresBothNewRoutesToBeAdmitted(t *testing.T) {
+func TestExposureRequiresBothNewRoutesToBeAdmitted(t *testing.T) {
 	g := NewWithT(t)
 	ctx := context.Background()
 	d := testDesired()
-	d.BackstageBaseURL = "https://" + d.RouteHost
+	d.UIBaseURL = "https://" + d.RouteHost
 	uiRoute := manifests.UIRoute(d)
 	apiRoute := manifests.APIRoute(d)
 	admitted := []interface{}{map[string]interface{}{
@@ -94,15 +99,15 @@ func TestBackstageRequiresBothNewRoutesToBeAdmitted(t *testing.T) {
 	}
 	scheme := routeScheme(t)
 	r := &ApmeReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(uiRoute).Build(), Scheme: scheme}
-	g.Expect(r.backstageRoutesAdmitted(ctx, d)).To(BeFalse())
+	g.Expect(r.exposureRoutesAdmitted(ctx, d)).To(BeFalse())
 	g.Expect(r.Create(ctx, apiRoute)).To(Succeed())
-	g.Expect(r.backstageRoutesAdmitted(ctx, d)).To(BeTrue())
+	g.Expect(r.exposureRoutesAdmitted(ctx, d)).To(BeTrue())
 
-	// A stale API Route shape (e.g. pre-Backstage path) still blocks readiness.
+	// A stale API Route shape (e.g. pre-UI path) still blocks readiness.
 	stale := apiRoute.DeepCopy()
 	g.Expect(unstructured.SetNestedField(stale.Object, "/api", "spec", "path")).To(Succeed())
 	g.Expect(r.Update(ctx, stale)).To(Succeed())
-	g.Expect(r.backstageRoutesAdmitted(ctx, d)).To(BeFalse())
+	g.Expect(r.exposureRoutesAdmitted(ctx, d)).To(BeFalse())
 }
 
 func TestEnsureRoutesGarbageCollects(t *testing.T) {

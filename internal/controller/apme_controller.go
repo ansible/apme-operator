@@ -71,17 +71,29 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	d := resolve.From(cr)
-	if d.UI && d.BackstageBaseURL == "" {
-		return r.fail(ctx, cr, d, fmt.Errorf("spec.backstage.baseURL is required when components.ui is enabled; set the browser-facing origin, or disable the UI with components.ui: false"))
+	if d.UI && d.UIBaseURL == "" {
+		return r.fail(ctx, cr, d, fmt.Errorf("spec.exposure.uiBaseURL is required when components.ui is enabled; set the browser-facing origin, or disable the UI with components.ui: false"))
 	}
-	if err := d.ResolveBackstageExposure(); err != nil {
-		d.BackstageBaseURL = ""
+	if !d.UI && d.APIBaseURL == "" && (d.RouteEnabled || d.IngressEnabled) {
+		return r.fail(ctx, cr, d, fmt.Errorf("spec.exposure.apiBaseURL is required when components.ui is false and Route or Ingress exposure is enabled"))
+	}
+	if err := d.ResolveExposure(); err != nil {
+		d.UIBaseURL = ""
+		d.APIBaseURL = ""
 		return r.fail(ctx, cr, d, err)
 	}
-	if d.UI && d.RouteEnabled && r.hasRouteAPI() &&
-		(d.RouteHost == "" || !strings.HasPrefix(d.BackstageBaseURL, "https://")) {
-		d.BackstageBaseURL = ""
-		return r.fail(ctx, cr, d, fmt.Errorf("a Backstage Route requires an HTTPS spec.backstage.baseURL and a DNS hostname for the Route"))
+	origin := d.ExposureBaseURL()
+	if d.RouteEnabled && r.hasRouteAPI() &&
+		(d.RouteHost == "" || !strings.HasPrefix(origin, "https://")) {
+		field := "spec.exposure.uiBaseURL"
+		label := "a UI Route"
+		if !d.UI {
+			field = "spec.exposure.apiBaseURL"
+			label = "an API Route"
+		}
+		d.UIBaseURL = ""
+		d.APIBaseURL = ""
+		return r.fail(ctx, cr, d, fmt.Errorf("%s requires an HTTPS %s and a DNS hostname for the Route", label, field))
 	}
 	if err := resolve.ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
 		return r.fail(ctx, cr, d, err)
@@ -236,7 +248,7 @@ func (r *ApmeReconciler) deleteOwnedIngress(ctx context.Context, cr *apmev1alpha
 	if err := r.Get(ctx, client.ObjectKeyFromObject(ingress), ingress); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	return fmt.Errorf("waiting for the disabled Ingress %q to be deleted before starting Backstage", ingress.Name)
+	return fmt.Errorf("waiting for the disabled Ingress %q to be deleted before starting the UI", ingress.Name)
 }
 
 func (r *ApmeReconciler) fail(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired, err error) (ctrl.Result, error) {
@@ -418,10 +430,10 @@ func (r *ApmeReconciler) patchStatus(ctx context.Context, cr *apmev1alpha1.Apme,
 	}
 
 	depReady, depMsg, imagePull := r.deploymentReady(ctx, d)
-	if d.BackstageBaseURL != "" && d.RouteEnabled && r.hasRouteAPI() && !r.backstageRoutesAdmitted(ctx, d) {
+	if d.ExposureBaseURL() != "" && d.RouteEnabled && r.hasRouteAPI() && !r.exposureRoutesAdmitted(ctx, d) {
 		st.URL = ""
 		if depReady {
-			depReady, depMsg = false, "waiting for the Backstage UI and Gateway Routes to be admitted"
+			depReady, depMsg = false, "waiting for the UI and Gateway Routes to be admitted"
 		}
 	}
 
@@ -562,16 +574,16 @@ func (r *ApmeReconciler) publicURL(ctx context.Context, d resolve.Desired) strin
 				}
 			}
 			if host != "" {
-				if d.BackstageBaseURL != "" {
-					return d.BackstageBaseURL
+				if origin := d.ExposureBaseURL(); origin != "" {
+					return origin
 				}
 				return "https://" + host
 			}
 		}
 	}
 	if d.IngressEnabled {
-		if d.BackstageBaseURL != "" {
-			return d.BackstageBaseURL
+		if origin := d.ExposureBaseURL(); origin != "" {
+			return origin
 		}
 		if d.IngressHost != "" {
 			return "https://" + d.IngressHost

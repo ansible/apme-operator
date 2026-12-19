@@ -71,8 +71,12 @@ func (r *ApmeReconciler) ensureRoutes(ctx context.Context, cr *apmev1alpha1.Apme
 	return nil
 }
 
-func (r *ApmeReconciler) backstageRoutesAdmitted(ctx context.Context, d resolve.Desired) bool {
-	for _, desired := range []*unstructured.Unstructured{manifests.UIRoute(d), manifests.APIRoute(d)} {
+func (r *ApmeReconciler) exposureRoutesAdmitted(ctx context.Context, d resolve.Desired) bool {
+	desiredRoutes := []*unstructured.Unstructured{manifests.APIRoute(d)}
+	if d.UI {
+		desiredRoutes = append([]*unstructured.Unstructured{manifests.UIRoute(d)}, desiredRoutes...)
+	}
+	for _, desired := range desiredRoutes {
 		route := newRoute()
 		if err := r.Get(ctx, client.ObjectKeyFromObject(desired), route); err != nil || routeNeedsRecreate(route, desired) {
 			return false
