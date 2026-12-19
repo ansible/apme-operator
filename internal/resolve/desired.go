@@ -25,20 +25,22 @@ const (
 // APMEAllowedRegistriesEnv is the env var for optional image registry allowlist (comma-separated, e.g. "quay.io/ansible,registry.redhat.io").
 const APMEAllowedRegistriesEnv = "APME_ALLOWED_REGISTRIES"
 
-const maxCRNameLength = 54 // leaves room for the longest derived Service suffix, "-postgres"
+// maxCRNameLength leaves room for the longest derived names, including the
+// Postgres StatefulSet's data PVC (data-<name>-postgres-0), so pod hostnames,
+// object names, and label values stay within 63 characters.
+const maxCRNameLength = 43
 
 var (
-	registryHostPattern    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?$`)
-	registrySegmentPattern = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
-	crNamePattern          = regexp.MustCompile(`^[a-z](?:[-a-z0-9]*[a-z0-9])?$`)
+	registryHostLabelPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
+	registrySegmentPattern   = regexp.MustCompile(`^[a-z0-9]+(?:(?:__|[._]|-+)[a-z0-9]+)*$`)
+	crNamePattern            = regexp.MustCompile(`^[a-z](?:[-a-z0-9]*[a-z0-9])?$`)
 )
 
 // ValidateName rejects Apme names that cannot produce valid derived Kubernetes
-// object names, Service names, and label values. The longest derived Service
-// suffix is "-postgres", and Services are limited to 63-character DNS labels.
+// object names, Service names, hostnames, and label values.
 func ValidateName(name string) error {
 	if len(name) > maxCRNameLength {
-		return fmt.Errorf("metadata.name %q is too long (%d characters); use at most %d characters so derived Service names stay within 63 characters", name, len(name), maxCRNameLength)
+		return fmt.Errorf("metadata.name %q is too long (%d characters); use at most %d characters so derived Service, StatefulSet, and PVC names and labels stay within 63 characters", name, len(name), maxCRNameLength)
 	}
 	if !crNamePattern.MatchString(name) {
 		return fmt.Errorf("metadata.name %q must be a lowercase DNS label starting with a letter (a-z, 0-9, '-') without dots", name)
@@ -61,8 +63,8 @@ func ValidateRegistry(registry string) error {
 		return fmt.Errorf("spec.image.registry %q must not end with a slash", registry)
 	}
 	parts := strings.Split(registry, "/")
-	if !registryHostPattern.MatchString(parts[0]) {
-		return fmt.Errorf("spec.image.registry %q has an invalid registry host", registry)
+	if err := validateRegistryHost(parts[0]); err != nil {
+		return fmt.Errorf("spec.image.registry %q has an invalid registry host: %w", registry, err)
 	}
 	for _, part := range parts[1:] {
 		if part == "" {
@@ -70,6 +72,50 @@ func ValidateRegistry(registry string) error {
 		}
 		if !registrySegmentPattern.MatchString(part) {
 			return fmt.Errorf("spec.image.registry %q has invalid path component %q", registry, part)
+		}
+	}
+	return nil
+}
+
+func validateRegistryHost(host string) error {
+	if host == "" {
+		return fmt.Errorf("host is empty")
+	}
+	if strings.Count(host, ":") > 1 {
+		return fmt.Errorf("host %q has too many colons", host)
+	}
+	hostname := host
+	if i := strings.LastIndex(host, ":"); i >= 0 {
+		hostname = host[:i]
+		port := host[i+1:]
+		if port == "" {
+			return fmt.Errorf("port is empty")
+		}
+		for _, c := range port {
+			if c < '0' || c > '9' {
+				return fmt.Errorf("port %q must be numeric", port)
+			}
+		}
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return fmt.Errorf("port %q must be between 1 and 65535", port)
+		}
+	}
+	if hostname == "" {
+		return fmt.Errorf("hostname is empty")
+	}
+	if len(hostname) > 253 {
+		return fmt.Errorf("hostname %q is too long", hostname)
+	}
+	for _, label := range strings.Split(hostname, ".") {
+		if label == "" {
+			return fmt.Errorf("hostname %q contains an empty label", hostname)
+		}
+		if len(label) > 63 {
+			return fmt.Errorf("hostname label %q is too long", label)
+		}
+		if !registryHostLabelPattern.MatchString(label) {
+			return fmt.Errorf("hostname label %q is invalid", label)
 		}
 	}
 	return nil

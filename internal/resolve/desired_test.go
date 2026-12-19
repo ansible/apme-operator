@@ -181,13 +181,14 @@ func TestResolvePluginsConfigMap(t *testing.T) {
 }
 
 func TestValidateName(t *testing.T) {
-	valid := []string{"a", "apme", strings.Repeat("a", 54)}
+	valid := []string{"a", "apme", strings.Repeat("a", 43)}
 	for _, name := range valid {
 		if err := ValidateName(name); err != nil {
 			t.Errorf("ValidateName(%q) = %v, want nil", name, err)
 		}
 	}
 	invalid := []string{
+		strings.Repeat("a", 44),
 		strings.Repeat("a", 55),
 		strings.Repeat("a", 60),
 		strings.Repeat("a", 70),
@@ -206,6 +207,10 @@ func TestValidateName(t *testing.T) {
 		if !strings.Contains(err.Error(), "metadata.name") {
 			t.Errorf("ValidateName(%q) error %q does not mention metadata.name", name, err)
 		}
+	}
+	err := ValidateName(strings.Repeat("a", 44))
+	if err == nil || !strings.Contains(err.Error(), "at most 43 characters") {
+		t.Errorf("ValidateName(44 chars) = %v, want length limit error naming 43 characters", err)
 	}
 }
 
@@ -227,7 +232,15 @@ func TestRegistryNormalizationAndValidation(t *testing.T) {
 		t.Fatalf("ValidateImages(normalized registry) = %v", err)
 	}
 
-	for _, valid := range []string{"quay.io/ansible", "registry.example.com:5000/team", "localhost:5000"} {
+	for _, valid := range []string{
+		"quay.io/ansible",
+		"registry.example.com:5000/team",
+		"localhost:5000",
+		"team/foo--bar",
+		"quay.io/team/foo--bar",
+		"quay.io/team__foo",
+		"quay.io/my_team/foo.bar/team__sub/a---b",
+	} {
 		if err := ValidateRegistry(valid); err != nil {
 			t.Errorf("ValidateRegistry(%q) = %v, want nil", valid, err)
 		}
@@ -239,6 +252,19 @@ func TestRegistryNormalizationAndValidation(t *testing.T) {
 		" quay.io/ansible",
 		"quay.io/Ansible",
 		"quay.io/ansible:tag",
+		"registry..com",
+		"-bad.example.com",
+		"bad-.example.com",
+		".example.com/team",
+		"example.com./team",
+		"registry.example.com:abc/team",
+		"registry.example.com:0/team",
+		"registry.example.com:70000/team",
+		"registry.example.com:/team",
+		"quay.io/ansible/foo___bar",
+		"quay.io/ansible/foo..bar",
+		"quay.io/ansible/-foo",
+		"quay.io/ansible/foo-",
 	}
 	for _, registry := range invalid {
 		if err := ValidateRegistry(registry); err == nil {

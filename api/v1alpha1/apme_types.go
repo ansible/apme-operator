@@ -404,8 +404,8 @@ type ApmeStatus struct {
 // +kubebuilder:resource:path=apmes,scope=Namespaced,shortName=apme
 
 // Apme is the Schema for the apmes API. metadata.name must be a lowercase DNS
-// label (no dots) of at most 54 characters so derived Service names and labels
-// remain valid.
+// label (no dots) of at most 43 characters so derived Service, StatefulSet, and
+// PVC names, hostnames, and labels remain valid.
 type Apme struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

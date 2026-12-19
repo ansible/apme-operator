@@ -75,7 +75,8 @@ func (r *ApmeReconciler) applyStatefulSetStorage(ctx context.Context, owner *apm
 		templateName = desiredTM.Name
 	}
 	pvc := &corev1.PersistentVolumeClaim{}
-	pvcName := existing.Name + "-" + templateName + "-0"
+	// StatefulSet PVCs are named <volumeClaimTemplate>-<statefulset>-<ordinal>.
+	pvcName := templateName + "-" + existing.Name + "-0"
 	err = r.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: desired.Namespace}, pvc)
 	if apierrors.IsNotFound(err) {
 		desiredSize := desiredTM.Spec.Resources.Requests[corev1.ResourceStorage]

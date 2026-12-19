@@ -31,8 +31,8 @@ spec:
       openAPIV3Schema:
         description: |-
           Apme is the Schema for the apmes API. metadata.name must be a lowercase DNS
-          label (no dots) of at most 54 characters so derived Service names and labels
-          remain valid.
+          label (no dots) of at most 43 characters so derived Service, StatefulSet, and
+          PVC names, hostnames, and labels remain valid.
         properties:
           apiVersion:
             description: |-

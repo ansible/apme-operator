@@ -72,7 +72,7 @@ Samples in-repo:
 
 ## Spec overview
 
-`metadata.name` must be a lowercase DNS label starting with a letter, without dots, and at most 54 characters long. The operator appends suffixes such as `-postgres` to derive Service names and uses the name as a label value; invalid names fail reconciliation with a clear status message.
+`metadata.name` must be a lowercase DNS label starting with a letter, without dots, and at most 43 characters long. The operator appends suffixes such as `-postgres` to derive Service, StatefulSet, and PVC names, uses the name as a label value, and derives Postgres pod hostnames; invalid names fail reconciliation with a clear status message.
 
 | Field | Default / notes |
 |-------|-----------------|
@@ -327,7 +327,7 @@ reconciles every 15 seconds to recover from failed pushes and proxy-only restart
 Storage size and storage class changes are reconciled without leaving an opaque immutable-field error:
 
 - Sessions, Galaxy proxy cache, and Abbenay PVCs can be expanded when their StorageClass supports volume expansion. Decreasing a size or changing its `storageClassName` is rejected with a clear `Degraded` status message; the existing PVC is left untouched.
-- Managed Postgres expands its retained `{name}-postgres-data-0` PVC in place while keeping the StatefulSet `volumeClaimTemplate` stable, so unchanged reconciles remain no-ops. Shrinking or changing the Postgres `storageClass` is rejected the same way. If the data PVC does not exist yet, the StatefulSet is recreated with the updated template. Retained PVCs are never deleted automatically.
+- Managed Postgres expands its retained `data-{name}-postgres-0` PVC in place while keeping the StatefulSet `volumeClaimTemplate` stable, so unchanged reconciles remain no-ops. Shrinking or changing the Postgres `storageClass` is rejected the same way. If the data PVC does not exist yet, the StatefulSet is recreated with the updated template. Retained PVCs are never deleted automatically.
 
 ## Database
 

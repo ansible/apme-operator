@@ -74,8 +74,8 @@ var _ = Describe("CR validation and storage changes", func() {
 			name       string
 			wantSubstr []string
 		}{
-			{name: strings.Repeat("a", 60), wantSubstr: []string{"metadata.name", "at most 54 characters"}},
-			{name: strings.Repeat("a", 70), wantSubstr: []string{"metadata.name", "at most 54 characters"}},
+			{name: strings.Repeat("a", 60), wantSubstr: []string{"metadata.name", "at most 43 characters"}},
+			{name: strings.Repeat("a", 70), wantSubstr: []string{"metadata.name", "at most 43 characters"}},
 			{name: "apme.dotted", wantSubstr: []string{"metadata.name", "without dots"}},
 		}
 		for _, tc := range cases {
@@ -262,8 +262,9 @@ var _ = Describe("CR validation and storage changes", func() {
 		Expect(sts.Spec.VolumeClaimTemplates).To(HaveLen(1))
 		gotSize := sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage]
 		Expect(gotSize.String()).To(Equal("1Gi"))
+		originalUID := sts.UID
 
-		pvcKey := types.NamespacedName{Name: nn.Name + "-postgres-data-0", Namespace: nn.Namespace}
+		pvcKey := types.NamespacedName{Name: "data-" + stsKey.Name + "-0", Namespace: nn.Namespace}
 		pvc := &corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: pvcKey.Name, Namespace: pvcKey.Namespace},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -287,9 +288,12 @@ var _ = Describe("CR validation and storage changes", func() {
 		Expect(k8sClient.Get(ctx, pvcKey, pvc)).To(Succeed())
 		expectStorage(pvc, "2Gi")
 		Expect(k8sClient.Get(ctx, stsKey, sts)).To(Succeed())
+		Expect(sts.UID).To(Equal(originalUID), "StatefulSet must not be recreated when the data PVC is expanded in place")
 		gotSize = sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage]
 		Expect(gotSize.String()).To(Equal("1Gi"))
 		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, stsKey, sts)).To(Succeed())
+		Expect(sts.UID).To(Equal(originalUID))
 
 		By("rejecting a shrink with a clear error instead of an immutable-field loop")
 		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
@@ -335,7 +339,7 @@ var _ = Describe("CR validation and storage changes", func() {
 		stsKey := types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}
 		sts := &appsv1.StatefulSet{}
 		Expect(k8sClient.Get(ctx, stsKey, sts)).To(Succeed())
-		pvcKey := types.NamespacedName{Name: nn.Name + "-postgres-data-0", Namespace: nn.Namespace}
+		pvcKey := types.NamespacedName{Name: "data-" + stsKey.Name + "-0", Namespace: nn.Namespace}
 		err := k8sClient.Get(ctx, pvcKey, &corev1.PersistentVolumeClaim{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 
