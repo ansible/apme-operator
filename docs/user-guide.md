@@ -37,12 +37,14 @@ kind: Apme
 metadata:
   name: apme
 spec:
-  version: "2026.12.1"
+  version: "2026.12.2"
   replicas: 1                 # max 1 in v1
+  backstage:
+    baseURL: https://apme.apps.example.com
   exposure:
     route:
       enabled: true
-      # host: apme.apps.example.com   # optional; omit to use OpenShift default host
+      # host: apme.apps.example.com   # optional; omit to use baseURL hostname
   # database.connectionSecretRef unset => operator creates Postgres
   abbenay:
     enabled: false
@@ -73,7 +75,7 @@ Samples in-repo:
 
 | Field | Default / notes |
 |-------|-----------------|
-| `version` | APME **calendar** image tag (default `2026.12.1`), not a git SHA and not the operator release tag |
+| `version` | APME **calendar** image tag (default `2026.12.2`), not a git SHA and not the operator release tag |
 | `image.registry` | `quay.io/ansible`; images are `{registry}/apme-{name}:{version}` |
 | `replicas` | `1` (maximum 1 in v1) |
 | `components.*` | Optional toggles (`gitleaks`, `collectionHealth`, `depAudit`, `ui`); omitted booleans default **true** |
@@ -96,7 +98,7 @@ The operator pulls one shared tag for all APME containers:
 
 `{spec.image.registry}/apme-{component}:{spec.version}`
 
-Examples with defaults: `quay.io/ansible/apme-engine:2026.12.1`, `…/apme-ui:2026.12.1`, `…/apme-gateway:2026.12.1`.
+Examples with defaults: `quay.io/ansible/apme-engine:2026.12.2`, `…/apme-ui:2026.12.2`, `…/apme-gateway:2026.12.2`.
 
 - Tags are **APME calendar releases** published on Quay under `quay.io/ansible/apme-*`.
 - They are **not** operator git tags (`v0.1.0`) and **not** Helm chart SHA digests unless that digest is also tagged on the Quay `apme-*` repositories.

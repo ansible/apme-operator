@@ -490,7 +490,7 @@ spec:
                 type: object
               version:
                 description: Version is the APME image tag (without a leading v).
-                  Defaults to 2026.12.1.
+                  Defaults to 2026.12.2.
                 type: string
             type: object
             x-kubernetes-validations:

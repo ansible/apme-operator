@@ -6,7 +6,7 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: apme
 spec:
-  version: "2026.12.1"
+  version: "2026.12.2"
   replicas: 1
   # Browser origin of the RHDH Local UI (required while the UI is on).
   backstage:
