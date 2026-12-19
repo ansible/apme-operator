@@ -1,6 +1,7 @@
 package manifests
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
@@ -49,12 +50,19 @@ func selectorLabels(d resolve.Desired, component string) map[string]string {
 }
 
 // Checksum is a stable annotation value so the Deployment rolls when inputs change.
-// Uses FNV-1a (not a password hash): inputs are names/keys/version strings for
-// change detection, not secret material.
+// Uses FNV-1a for change detection over names/keys/version strings and secret
+// content digests; callers must pass secret content through ContentHash.
 func Checksum(parts ...string) string {
 	h := fnv.New64a()
 	for _, p := range parts {
 		_, _ = fmt.Fprintln(h, p)
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ContentHash returns a SHA-256 hex digest of referenced Secret content so it
+// can be included in a change-detection checksum without exposing the value.
+func ContentHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
