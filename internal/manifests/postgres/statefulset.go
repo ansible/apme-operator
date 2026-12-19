@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/ansible/apme-operator/internal/manifests/containers"
 	"github.com/ansible/apme-operator/internal/resolve"
 )
 
@@ -113,6 +114,7 @@ func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
 		pvcSpec.StorageClassName = &sc
 	}
 	port := intstr.FromInt32(5432)
+	automount := false
 	return &appsv1.StatefulSet{
 		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -127,12 +129,15 @@ func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
-					SecurityContext:  &corev1.PodSecurityContext{},
-					ImagePullSecrets: d.PullSecrets,
+					ServiceAccountName:           d.Name,
+					AutomountServiceAccountToken: &automount,
+					SecurityContext:              containers.RestrictedPodSecurityContext(),
+					ImagePullSecrets:             d.PullSecrets,
 					InitContainers: []corev1.Container{{
 						Name:            "postgres-tls-perms",
 						Image:           d.PostgresImage,
 						ImagePullPolicy: corev1.PullIfNotPresent,
+						SecurityContext: containers.RestrictedSecurityContext(),
 						Command: []string{"/bin/sh", "-c",
 							"cp /tls-src/tls.crt /tls-src/tls.key /certs/ && chmod 600 /certs/tls.key && chmod 644 /certs/tls.crt",
 						},
@@ -142,9 +147,10 @@ func StatefulSet(d resolve.Desired) *appsv1.StatefulSet {
 						},
 					}},
 					Containers: []corev1.Container{{
-						Name:  "postgres",
-						Image: d.PostgresImage,
-						Ports: []corev1.ContainerPort{{Name: "postgres", ContainerPort: 5432}},
+						Name:            "postgres",
+						Image:           d.PostgresImage,
+						SecurityContext: containers.RestrictedSecurityContext(),
+						Ports:           []corev1.ContainerPort{{Name: "postgres", ContainerPort: 5432}},
 						Env: []corev1.EnvVar{
 							secretEnv("POSTGRESQL_USER", d.DatabaseSecretName, "username"),
 							secretEnv("POSTGRESQL_PASSWORD", d.DatabaseSecretName, "password"),

@@ -145,6 +145,9 @@ func (r *ApmeReconciler) ensureAll(ctx context.Context, cr *apmev1alpha1.Apme, d
 	if err := r.applyCore(ctx, cr, d); err != nil {
 		return false, err
 	}
+	if err := r.cleanupDisabledNetworkPolicies(ctx, cr, d); err != nil {
+		return false, err
+	}
 	leftover, err := r.ensureDatabase(ctx, cr, d)
 	if err != nil {
 		return leftover, err
@@ -173,9 +176,12 @@ func (r *ApmeReconciler) applyCore(ctx context.Context, cr *apmev1alpha1.Apme, d
 
 func (r *ApmeReconciler) ensureDatabase(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) (bool, error) {
 	if d.DatabaseMode != apmev1alpha1.DatabaseManaged {
-		return r.managedPostgresExists(ctx, d), nil
+		return r.managedPostgresExists(ctx, cr, d)
 	}
 	if err := r.ensurePostgresTLS(ctx, cr, d); err != nil {
+		return false, err
+	}
+	if err := r.cleanupGeneratedPostgresTLS(ctx, cr, d); err != nil {
 		return false, err
 	}
 	if err := r.ensurePostgresSecret(ctx, cr, d); err != nil {
@@ -196,17 +202,41 @@ func (r *ApmeReconciler) ensureDatabase(ctx context.Context, cr *apmev1alpha1.Ap
 	return false, nil
 }
 
-func (r *ApmeReconciler) ensureAbbenay(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
-	if !d.Abbenay {
+func (r *ApmeReconciler) cleanupGeneratedPostgresTLS(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
+	if d.GeneratePostgresTLS {
 		return nil
+	}
+	generated := d.Name + "-postgres-tls"
+	if d.PostgresTLSSecretName == generated {
+		return nil
+	}
+	return r.deleteOwned(ctx, owner, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: generated, Namespace: d.Namespace}})
+}
+
+func (r *ApmeReconciler) ensureAbbenay(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
+	defaultToken := d.Name + "-abbenay"
+	defaultConfig := d.Name + "-abbenay-config"
+	if !d.Abbenay {
+		if err := r.deleteOwned(ctx, cr, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: defaultToken, Namespace: d.Namespace}}); err != nil {
+			return err
+		}
+		return r.deleteOwned(ctx, cr, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: defaultConfig, Namespace: d.Namespace}})
 	}
 	if d.GenerateAbbenayToken {
 		if err := r.ensureAbbenayToken(ctx, cr, d); err != nil {
 			return err
 		}
+	} else if d.AbbenayTokenName != defaultToken {
+		if err := r.deleteOwned(ctx, cr, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: defaultToken, Namespace: d.Namespace}}); err != nil {
+			return err
+		}
 	}
 	if d.AbbenayConfigMap == "" {
 		if err := r.apply(ctx, cr, manifests.DefaultAbbenayConfigMap(d)); err != nil {
+			return err
+		}
+	} else if d.AbbenayConfigMap != defaultConfig {
+		if err := r.deleteOwned(ctx, cr, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: defaultConfig, Namespace: d.Namespace}}); err != nil {
 			return err
 		}
 	}
@@ -216,10 +246,37 @@ func (r *ApmeReconciler) ensureAbbenay(ctx context.Context, cr *apmev1alpha1.Apm
 	return nil
 }
 
+func (r *ApmeReconciler) cleanupDisabledNetworkPolicies(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
+	if d.NetworkPolicy {
+		return nil
+	}
+	for _, name := range []string{d.Name + "-engine", d.Name + "-postgres"} {
+		if err := r.deleteOwned(ctx, owner, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: d.Namespace}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *ApmeReconciler) deleteOwned(ctx context.Context, owner *apmev1alpha1.Apme, obj client.Object) error {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(obj, owner) {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, obj))
+}
+
 func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
 	// Remove disabled exposure before rolling the UI.
 	if !d.IngressEnabled {
 		if err := r.deleteOwnedIngress(ctx, cr, d); err != nil {
+			return err
+		}
+	}
+	if !d.UI {
+		if err := r.deleteOwned(ctx, cr, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: d.Name + "-ui", Namespace: d.Namespace}}); err != nil {
 			return err
 		}
 	}
@@ -423,10 +480,33 @@ func randomToken(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b)[:n], nil
 }
 
-func (r *ApmeReconciler) managedPostgresExists(ctx context.Context, d resolve.Desired) bool {
-	sts := &appsv1.StatefulSet{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.Name + "-postgres", Namespace: d.Namespace}, sts)
-	return err == nil
+func (r *ApmeReconciler) managedPostgresExists(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) (bool, error) {
+	base := d.Name + "-postgres"
+	checks := []struct {
+		name      string
+		obj       client.Object
+		ownedOnly bool
+	}{
+		{name: base, obj: &appsv1.StatefulSet{}, ownedOnly: true},
+		{name: base, obj: &corev1.Service{}, ownedOnly: true},
+		{name: base, obj: &corev1.Secret{}, ownedOnly: true},
+		{name: base + "-tls", obj: &corev1.Secret{}, ownedOnly: true},
+		{name: base + "-ssl", obj: &corev1.ConfigMap{}, ownedOnly: true},
+		{name: base, obj: &networkingv1.NetworkPolicy{}, ownedOnly: true},
+		{name: "data-" + base + "-0", obj: &corev1.PersistentVolumeClaim{}},
+	}
+	for _, check := range checks {
+		if err := r.Get(ctx, types.NamespacedName{Name: check.name, Namespace: d.Namespace}, check.obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return false, fmt.Errorf("check leftover managed Postgres %q: %w", check.name, err)
+		}
+		if !check.ownedOnly || metav1.IsControlledBy(check.obj, owner) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (r *ApmeReconciler) hasRouteAPI() bool {

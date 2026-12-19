@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -536,5 +537,243 @@ var _ = Describe("Apme Controller", func() {
 		got := &apmev1alpha1.Apme{}
 		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
 		Expect(got.Status.Database).To(Equal(apmev1alpha1.DatabaseExternal))
+	})
+
+	It("deletes owned NetworkPolicies when disabled but preserves foreign policies", func() {
+		nn := types.NamespacedName{Name: "apme-np-toggle", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-np-toggle.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 1)
+		engineNP := &networkingv1.NetworkPolicy{}
+		postgresNP := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-engine", Namespace: nn.Namespace}, engineNP)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, postgresNP)).To(Succeed())
+
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		off := false
+		cr.Spec.NetworkPolicy.Enabled = &off
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-engine", Namespace: nn.Namespace}, engineNP))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, postgresNP))).To(BeTrue())
+
+		foreignNN := types.NamespacedName{Name: "apme-np-foreign", Namespace: "default"}
+		foreignEngine := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: foreignNN.Name + "-engine", Namespace: foreignNN.Namespace}}
+		foreignPG := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: foreignNN.Name + "-postgres", Namespace: foreignNN.Namespace}}
+		Expect(k8sClient.Create(ctx, foreignEngine)).To(Succeed())
+		Expect(k8sClient.Create(ctx, foreignPG)).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, foreignEngine)
+			_ = k8sClient.Delete(ctx, foreignPG)
+		})
+		cr2 := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: foreignNN.Name, Namespace: foreignNN.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Exposure:      apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-np-foreign.example.com"},
+				NetworkPolicy: apmev1alpha1.NetworkPolicySpec{Enabled: &off},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr2)).To(Succeed())
+		reconcileN(ctx, r, foreignNN, 1)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreignEngine), foreignEngine)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreignPG), foreignPG)).To(Succeed())
+	})
+
+	It("deletes the owned UI Service when the UI is disabled", func() {
+		nn := types.NamespacedName{Name: "apme-ui-cleanup", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-ui-cleanup.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 1)
+		uiService := &corev1.Service{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-ui", Namespace: nn.Namespace}, uiService)).To(Succeed())
+
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		off := false
+		cr.Spec.Components.UI = &off
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-ui", Namespace: nn.Namespace}, uiService))).To(BeTrue())
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(hasContainer(dep, "ui")).To(BeFalse())
+	})
+
+	It("cleans generated Abbenay resources on disable while preserving PVCs and user references", func() {
+		nn := types.NamespacedName{Name: "apme-abbenay-cleanup", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Abbenay:  apmev1alpha1.AbbenaySpec{Enabled: true},
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-abbenay-cleanup.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 1)
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(hasContainer(dep, "abbenay")).To(BeTrue())
+		token := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-abbenay", Namespace: nn.Namespace}, token)).To(Succeed())
+		config := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-abbenay-config", Namespace: nn.Namespace}, config)).To(Succeed())
+		pvc := &corev1.PersistentVolumeClaim{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-abbenay-config", Namespace: nn.Namespace}, pvc)).To(Succeed())
+
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		cr.Spec.Abbenay.Enabled = false
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(hasContainer(dep, "abbenay")).To(BeFalse())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-abbenay", Namespace: nn.Namespace}, token))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-abbenay-config", Namespace: nn.Namespace}, config))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-abbenay-config", Namespace: nn.Namespace}, pvc)).To(Succeed())
+
+		userNN := types.NamespacedName{Name: "apme-abbenay-user", Namespace: "default"}
+		userToken := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "user-abbenay-token", Namespace: nn.Namespace},
+			StringData: map[string]string{"token": "user-token"},
+		}
+		userConfig := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "user-abbenay-config", Namespace: nn.Namespace},
+			Data:       map[string]string{"config.yaml": "providers: []\n"},
+		}
+		Expect(k8sClient.Create(ctx, userToken)).To(Succeed())
+		Expect(k8sClient.Create(ctx, userConfig)).To(Succeed())
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, userToken)
+			_ = k8sClient.Delete(ctx, userConfig)
+		})
+		cr2 := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: userNN.Name, Namespace: userNN.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Abbenay: apmev1alpha1.AbbenaySpec{
+					Enabled:        true,
+					TokenSecretRef: apmev1alpha1.SecretKeyRef{Name: userToken.Name, Key: "token"},
+					ConfigMapRef:   apmev1alpha1.LocalObjectRef{Name: userConfig.Name},
+				},
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-abbenay-user.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr2)).To(Succeed())
+		reconcileN(ctx, r, userNN, 1)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: userNN.Name + "-abbenay", Namespace: userNN.Namespace}, &corev1.Secret{}))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: userNN.Name + "-abbenay-config", Namespace: userNN.Namespace}, &corev1.ConfigMap{}))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, userNN, cr2)).To(Succeed())
+		cr2.Spec.Abbenay.Enabled = false
+		Expect(k8sClient.Update(ctx, cr2)).To(Succeed())
+		reconcileN(ctx, r, userNN, 1)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(userToken), userToken)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(userConfig), userConfig)).To(Succeed())
+	})
+
+	It("deletes the generated Postgres TLS Secret when switching to a provided Secret", func() {
+		nn := types.NamespacedName{Name: "apme-tls-switch", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-tls-switch.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 1)
+		generated := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres-tls", Namespace: nn.Namespace}, generated)).To(Succeed())
+		provided := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "provided-postgres-tls", Namespace: nn.Namespace},
+			Type:       corev1.SecretTypeTLS,
+			Data: map[string][]byte{
+				"tls.crt": append([]byte(nil), generated.Data["tls.crt"]...),
+				"tls.key": append([]byte(nil), generated.Data["tls.key"]...),
+				"ca.crt":  append([]byte(nil), generated.Data["ca.crt"]...),
+			},
+		}
+		Expect(k8sClient.Create(ctx, provided)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, provided) })
+
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		cr.Spec.Database.Postgres.TLS.SecretName = provided.Name
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres-tls", Namespace: nn.Namespace}, generated))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(provided), provided)).To(Succeed())
+		Expect(provided.OwnerReferences).To(BeEmpty())
+
+		sts := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, sts)).To(Succeed())
+		found := false
+		for _, v := range sts.Spec.Template.Spec.Volumes {
+			if v.Name == "postgres-tls-src" {
+				found = true
+				Expect(v.Secret).NotTo(BeNil())
+				Expect(v.Secret.SecretName).To(Equal(provided.Name))
+			}
+		}
+		Expect(found).To(BeTrue())
+	})
+
+	It("keeps the leftover Postgres warning until every managed Postgres object is gone", func() {
+		nn := types.NamespacedName{Name: "apme-leftover", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-leftover.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 1)
+		external := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "leftover-external-db", Namespace: nn.Namespace},
+			StringData: map[string]string{"database-url": "postgresql+asyncpg://apme:x@db:5432/apme"},
+		}
+		Expect(k8sClient.Create(ctx, external)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, external) })
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		cr.Spec.Database.ConnectionSecretRef = apmev1alpha1.SecretKeyRef{Name: external.Name, Key: "database-url"}
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+
+		sts := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, sts)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, sts)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		got := &apmev1alpha1.Apme{}
+		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
+		Expect(got.Status.Conditions).To(ContainElement(And(
+			HaveField("Type", "Degraded"),
+			HaveField("Status", metav1.ConditionTrue),
+			HaveField("Reason", "LeftoverManagedPostgres"),
+		)))
+
+		for _, obj := range []client.Object{
+			&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: nn.Name + "-postgres", Namespace: nn.Namespace}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: nn.Name + "-postgres", Namespace: nn.Namespace}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: nn.Name + "-postgres-tls", Namespace: nn.Namespace}},
+			&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: nn.Name + "-postgres-ssl", Namespace: nn.Namespace}},
+			&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: nn.Name + "-postgres", Namespace: nn.Namespace}},
+		} {
+			Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+		}
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
+		for _, c := range got.Status.Conditions {
+			if c.Type == "Degraded" {
+				Expect(c.Reason).NotTo(Equal("LeftoverManagedPostgres"))
+			}
+		}
 	})
 })
