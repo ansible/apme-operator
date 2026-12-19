@@ -173,6 +173,9 @@ func (r *ApmeReconciler) applyCore(ctx context.Context, cr *apmev1alpha1.Apme, d
 
 func (r *ApmeReconciler) ensureDatabase(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) (bool, error) {
 	if d.DatabaseMode != apmev1alpha1.DatabaseManaged {
+		if _, err := r.requiredSecretContent(ctx, d.Namespace, d.DatabaseSecretName, d.DatabaseSecretKey); err != nil {
+			return false, fmt.Errorf("external database: %w", err)
+		}
 		return r.managedPostgresExists(ctx, d), nil
 	}
 	if err := r.ensurePostgresTLS(ctx, cr, d); err != nil {
@@ -204,6 +207,8 @@ func (r *ApmeReconciler) ensureAbbenay(ctx context.Context, cr *apmev1alpha1.Apm
 		if err := r.ensureAbbenayToken(ctx, cr, d); err != nil {
 			return err
 		}
+	} else if _, err := r.requiredSecretContent(ctx, d.Namespace, d.AbbenayTokenName, d.AbbenayTokenKey); err != nil {
+		return fmt.Errorf("abbenay token: %w", err)
 	}
 	if d.AbbenayConfigMap == "" {
 		if err := r.apply(ctx, cr, manifests.DefaultAbbenayConfigMap(d)); err != nil {
@@ -223,9 +228,21 @@ func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apm
 			return err
 		}
 	}
-	proxyToken := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{Name: d.ProxyAdminTokenName, Namespace: d.Namespace}, proxyToken); err != nil {
-		return err
+	dbURL, err := r.requiredSecretContent(ctx, d.Namespace, d.DatabaseSecretName, d.DatabaseSecretKey)
+	if err != nil {
+		return fmt.Errorf("database connection: %w", err)
+	}
+	proxyToken, err := r.requiredSecretContent(ctx, d.Namespace, d.ProxyAdminTokenName, d.ProxyAdminTokenKey)
+	if err != nil {
+		return fmt.Errorf("proxy admin token: %w", err)
+	}
+	var abbenayTokenHash string
+	if d.Abbenay {
+		token, err := r.requiredSecretContent(ctx, d.Namespace, d.AbbenayTokenName, d.AbbenayTokenKey)
+		if err != nil {
+			return fmt.Errorf("abbenay token: %w", err)
+		}
+		abbenayTokenHash = manifests.ContentHash(token)
 	}
 	caBundle := ""
 	if d.GalaxyCAConfigMap != "" {
@@ -241,8 +258,13 @@ func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apm
 			return fmt.Errorf("galaxy proxy CA ConfigMap %q key %q must contain PEM certificates", d.GalaxyCAConfigMap, d.GalaxyCAKey)
 		}
 	}
-	sum := manifests.Checksum(d.DatabaseSecretName, d.DatabaseSecretKey, d.PostgresTLSSecretName,
-		d.AbbenayTokenName, d.ProxyAdminTokenName, string(proxyToken.Data[d.ProxyAdminTokenKey]), d.Version, caBundle)
+	sum := manifests.Checksum(
+		d.DatabaseSecretName, d.DatabaseSecretKey, manifests.ContentHash(dbURL),
+		d.PostgresTLSSecretName,
+		d.AbbenayTokenName, d.AbbenayTokenKey, abbenayTokenHash,
+		d.ProxyAdminTokenName, d.ProxyAdminTokenKey, manifests.ContentHash(proxyToken),
+		d.Version, caBundle,
+	)
 	objs := []client.Object{
 		manifests.Deployment(d, sum),
 		manifests.EngineService(d),
@@ -306,14 +328,79 @@ func (r *ApmeReconciler) apply(ctx context.Context, owner *apmev1alpha1.Apme, ob
 	return r.Patch(ctx, obj, applyPatch{}, client.ForceOwnership, client.FieldOwner(apmev1alpha1.FieldManager))
 }
 
+// secretReader prefers the uncached APIReader so Secret validation and
+// checksums do not lag behind the controller cache.
+func (r *ApmeReconciler) secretReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+func (r *ApmeReconciler) getSecret(ctx context.Context, namespace, name string) (*corev1.Secret, error) {
+	sec := &corev1.Secret{}
+	if err := r.secretReader().Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, sec); err != nil {
+		return nil, err
+	}
+	return sec, nil
+}
+
+func secretKeyValue(sec *corev1.Secret, key string) ([]byte, bool) {
+	if sec == nil || key == "" {
+		return nil, false
+	}
+	if v, ok := sec.Data[key]; ok && len(v) > 0 {
+		return v, true
+	}
+	if s := sec.StringData[key]; s != "" {
+		return []byte(s), true
+	}
+	return nil, false
+}
+
+func requireSecretKey(sec *corev1.Secret, key string) ([]byte, error) {
+	value, ok := secretKeyValue(sec, key)
+	if !ok {
+		return nil, fmt.Errorf("secret %q must contain a non-empty %q", sec.Name, key)
+	}
+	return value, nil
+}
+
+func (r *ApmeReconciler) requiredSecretContent(ctx context.Context, namespace, name, key string) ([]byte, error) {
+	sec, err := r.getSecret(ctx, namespace, name)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("secret %q not found", name)
+		}
+		return nil, fmt.Errorf("load secret %q: %w", name, err)
+	}
+	return requireSecretKey(sec, key)
+}
+
+var managedPostgresSecretKeys = []string{"username", "password", "database", "database-url"}
+
+func validateManagedPostgresSecret(sec *corev1.Secret) error {
+	for _, key := range managedPostgresSecretKeys {
+		if _, err := requireSecretKey(sec, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *ApmeReconciler) ensurePostgresSecret(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
-	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.DatabaseSecretName, Namespace: d.Namespace}, existing)
+	existing, err := r.getSecret(ctx, d.Namespace, d.DatabaseSecretName)
 	if err == nil {
+		if !metav1.IsControlledBy(existing, owner) {
+			return fmt.Errorf("postgres secret %q must be controlled by this Apme instance", d.DatabaseSecretName)
+		}
+		if err := validateManagedPostgresSecret(existing); err != nil {
+			return err
+		}
 		return r.ensurePostgresURLTLS(ctx, existing)
 	}
 	if !apierrors.IsNotFound(err) {
-		return err
+		return fmt.Errorf("load postgres secret %q: %w", d.DatabaseSecretName, err)
 	}
 	sec, err := postgres.NewSecret(d)
 	if err != nil {
@@ -326,35 +413,38 @@ func (r *ApmeReconciler) ensurePostgresSecret(ctx context.Context, owner *apmev1
 }
 
 func (r *ApmeReconciler) ensurePostgresURLTLS(ctx context.Context, sec *corev1.Secret) error {
-	raw, ok := sec.Data["database-url"]
-	if !ok || len(raw) == 0 {
-		return nil
+	raw, err := requireSecretKey(sec, "database-url")
+	if err != nil {
+		return err
 	}
 	updated, err := postgres.WithVerifyFullTLS(string(raw))
 	if err != nil {
-		return err
+		return fmt.Errorf("update postgres database URL in secret %q: %w", sec.Name, err)
 	}
 	if updated == string(raw) {
 		return nil
 	}
-	if sec.StringData == nil {
-		sec.StringData = map[string]string{}
+	if sec.Data == nil {
+		sec.Data = map[string][]byte{}
 	}
-	sec.StringData["database-url"] = updated
+	sec.Data["database-url"] = []byte(updated)
+	delete(sec.StringData, "database-url")
 	return r.Update(ctx, sec)
 }
 
 func (r *ApmeReconciler) ensurePostgresTLS(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
-	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.PostgresTLSSecretName, Namespace: d.Namespace}, existing)
+	existing, err := r.getSecret(ctx, d.Namespace, d.PostgresTLSSecretName)
 	if err == nil {
+		if d.GeneratePostgresTLS && !metav1.IsControlledBy(existing, owner) {
+			return fmt.Errorf("postgres TLS secret %q must be controlled by this Apme instance", d.PostgresTLSSecretName)
+		}
 		if !postgres.HasTLSMaterial(existing) {
 			return fmt.Errorf("postgres TLS secret %q must contain tls.crt, tls.key, and ca.crt", d.PostgresTLSSecretName)
 		}
 		return nil
 	}
 	if !apierrors.IsNotFound(err) {
-		return err
+		return fmt.Errorf("load postgres TLS secret %q: %w", d.PostgresTLSSecretName, err)
 	}
 	if !d.GeneratePostgresTLS {
 		return fmt.Errorf("postgres TLS secret %q not found", d.PostgresTLSSecretName)
@@ -370,13 +460,18 @@ func (r *ApmeReconciler) ensurePostgresTLS(ctx context.Context, owner *apmev1alp
 }
 
 func (r *ApmeReconciler) ensureAbbenayToken(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
-	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.AbbenayTokenName, Namespace: d.Namespace}, existing)
+	existing, err := r.getSecret(ctx, d.Namespace, d.AbbenayTokenName)
 	if err == nil {
+		if !metav1.IsControlledBy(existing, owner) {
+			return fmt.Errorf("abbenay token secret %q must be controlled by this Apme instance", d.AbbenayTokenName)
+		}
+		if _, err := requireSecretKey(existing, d.AbbenayTokenKey); err != nil {
+			return err
+		}
 		return nil
 	}
 	if !apierrors.IsNotFound(err) {
-		return err
+		return fmt.Errorf("load abbenay token secret %q: %w", d.AbbenayTokenName, err)
 	}
 	tok, err := randomToken(32)
 	if err != nil {
@@ -390,19 +485,18 @@ func (r *ApmeReconciler) ensureAbbenayToken(ctx context.Context, owner *apmev1al
 }
 
 func (r *ApmeReconciler) ensureProxyAdminToken(ctx context.Context, owner *apmev1alpha1.Apme, d resolve.Desired) error {
-	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: d.ProxyAdminTokenName, Namespace: d.Namespace}, existing)
+	existing, err := r.getSecret(ctx, d.Namespace, d.ProxyAdminTokenName)
 	if err == nil {
 		if !metav1.IsControlledBy(existing, owner) {
 			return fmt.Errorf("proxy admin secret %q must be controlled by this Apme instance", d.ProxyAdminTokenName)
 		}
-		if len(existing.Data[d.ProxyAdminTokenKey]) == 0 {
+		if _, ok := secretKeyValue(existing, d.ProxyAdminTokenKey); !ok {
 			return fmt.Errorf("proxy admin secret %q must contain a non-empty %q", d.ProxyAdminTokenName, d.ProxyAdminTokenKey)
 		}
 		return nil
 	}
 	if !apierrors.IsNotFound(err) {
-		return err
+		return fmt.Errorf("load proxy admin secret %q: %w", d.ProxyAdminTokenName, err)
 	}
 	tok, err := randomToken(32)
 	if err != nil {
@@ -502,10 +596,18 @@ func (r *ApmeReconciler) patchStatus(ctx context.Context, cr *apmev1alpha1.Apme,
 
 func (r *ApmeReconciler) databaseReady(ctx context.Context, d resolve.Desired) (bool, string) {
 	if d.DatabaseMode == apmev1alpha1.DatabaseExternal {
-		sec := &corev1.Secret{}
-		err := r.Get(ctx, types.NamespacedName{Name: d.DatabaseSecretName, Namespace: d.Namespace}, sec)
+		sec, err := r.getSecret(ctx, d.Namespace, d.DatabaseSecretName)
 		if err != nil {
-			return false, fmt.Sprintf("external database secret %q not found", d.DatabaseSecretName)
+			if apierrors.IsNotFound(err) {
+				return false, fmt.Sprintf("external database secret %q not found", d.DatabaseSecretName)
+			}
+			return false, fmt.Sprintf("external database secret %q unavailable", d.DatabaseSecretName)
+		}
+		if !sec.DeletionTimestamp.IsZero() {
+			return false, fmt.Sprintf("external database secret %q is being deleted", d.DatabaseSecretName)
+		}
+		if _, err := requireSecretKey(sec, d.DatabaseSecretKey); err != nil {
+			return false, fmt.Sprintf("external database secret %q must contain a non-empty %q", d.DatabaseSecretName, d.DatabaseSecretKey)
 		}
 		return true, "external secret present"
 	}
@@ -513,6 +615,9 @@ func (r *ApmeReconciler) databaseReady(ctx context.Context, d resolve.Desired) (
 	err := r.Get(ctx, types.NamespacedName{Name: d.Name + "-postgres", Namespace: d.Namespace}, sts)
 	if err != nil {
 		return false, "postgres StatefulSet not found"
+	}
+	if !sts.DeletionTimestamp.IsZero() {
+		return false, "postgres StatefulSet is being deleted"
 	}
 	if sts.Status.ReadyReplicas >= 1 {
 		return true, "postgres ready"

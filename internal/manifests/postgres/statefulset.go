@@ -72,7 +72,8 @@ func randomPassword(n int) (string, error) {
 func WithVerifyFullTLS(databaseURL string) (string, error) {
 	u, err := url.Parse(databaseURL)
 	if err != nil {
-		return "", err
+		// url.Parse errors embed the raw input, which may include credentials.
+		return "", fmt.Errorf("invalid postgres database URL")
 	}
 	q := u.Query()
 	q.Del("sslmode")
