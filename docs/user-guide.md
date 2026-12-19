@@ -259,6 +259,12 @@ such as `text part ... not found`.
 existing configuration. Update an existing provider through Abbenay's settings
 interface; use the corrected seed for new instances.
 
+`spec.abbenay.tokenSecretRef` may reference a user-owned Secret and key; the
+configured key must exist and be non-empty. When omitted, the operator generates
+an owned `{name}-abbenay` Secret once. Changes to the token value roll the
+Deployment, and an unowned same-named generated Secret causes a visible error
+instead of being adopted.
+
 ## Galaxy proxy administration
 
 ### Private Hub certificate trust
@@ -318,6 +324,8 @@ reconciles every 15 seconds to recover from failed pushes and proxy-only restart
 
 Leave `spec.database.connectionSecretRef` unset. The operator creates a single-replica Postgres StatefulSet, Service, credentials Secret, TLS Secret, SSL ConfigMap, PVC, and NetworkPolicy. Managed Postgres always serves TLS so the Gateway can connect with `sslmode=verify-full` to the in-cluster Service DNS name.
 
+The operator-owned `{name}-postgres` Secret must contain non-empty `username`, `password`, `database`, and `database-url` keys and be controlled by the `Apme` instance; a same-named unowned Secret causes a collision error instead of being adopted or modified. Changes to `database-url` roll the Deployment.
+
 Override image, storage, or resources under `spec.database.postgres`.
 
 #### Postgres TLS certificates
@@ -340,7 +348,7 @@ The Secret must be `kubernetes.io/tls` (or opaque) with:
 | `tls.key` | Postgres server private key |
 | `ca.crt` | CA that signed `tls.crt` (Gateway trusts this) |
 
-Server certificates must include SANs for the managed Service DNS names, for example `apme-postgres`, `apme-postgres.<namespace>`, `apme-postgres.<namespace>.svc`, and `apme-postgres.<namespace>.svc.cluster.local`.
+Server certificates must include SANs for the managed Service DNS names, for example `apme-postgres`, `apme-postgres.<namespace>`, `apme-postgres.<namespace>.svc`, and `apme-postgres.<namespace>.svc.cluster.local`. A generated `{name}-postgres-tls` Secret must be controlled by the `Apme` instance; a user-provided `secretName` Secret does not require operator ownership but must contain all three non-empty keys.
 
 Switching `secretName` to a different Secret deletes the operator-owned generated
 `{name}-postgres-tls` Secret. A user-provided Secret is never deleted.
@@ -357,7 +365,7 @@ spec:
       key: database-url          # default if omitted
 ```
 
-The Secret value must be a `postgresql+asyncpg://` URL (same contract as [APME #543](https://github.com/ansible/apme/pull/543)).
+The Secret value must be a `postgresql+asyncpg://` URL (same contract as [APME #543](https://github.com/ansible/apme/pull/543)). The configured key must exist and be non-empty; changes to its content roll the Deployment. `DatabaseReady` reports false while the Secret is missing, terminating, or lacks a non-empty value at the configured key.
 
 Switching from managed to external **does not delete** leftover managed Postgres
 objects (StatefulSet, Service, credentials/TLS Secrets, SSL ConfigMap,
