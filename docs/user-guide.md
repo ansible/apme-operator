@@ -92,6 +92,22 @@ Samples in-repo:
 
 Full schema: [`api/v1alpha1/apme_types.go`](../api/v1alpha1/apme_types.go) and the generated CRD under `config/crd/`.
 
+## Pod security
+
+Operand containers run with a hardened security context: `RuntimeDefault`
+seccomp, `allowPrivilegeEscalation: false`, and all Linux capabilities dropped.
+Operand pods disable ServiceAccount token automount. Managed Postgres uses the
+dedicated `<name>` ServiceAccount, and `fsGroup` is left unset so OpenShift SCCs
+can assign the namespace range.
+
+The operator does not force `runAsNonRoot` or a numeric `runAsUser`. Without a
+known numeric non-root UID, kubelet rejects `runAsNonRoot: true` for images whose
+`USER` is non-numeric (the default Abbenay image declares `USER abbenay`) and
+could break custom plugin or Postgres images that expect another user. Clusters
+that enforce the restricted Pod Security Standard should pair these pods with an
+admission policy or image/user contract that supplies a compatible numeric
+non-root UID.
+
 ### Gateway Git fetch storage
 
 Git-hosted collection and role requirements are disabled by default. Before
@@ -326,6 +342,9 @@ The Secret must be `kubernetes.io/tls` (or opaque) with:
 
 Server certificates must include SANs for the managed Service DNS names, for example `apme-postgres`, `apme-postgres.<namespace>`, `apme-postgres.<namespace>.svc`, and `apme-postgres.<namespace>.svc.cluster.local`.
 
+Switching `secretName` to a different Secret deletes the operator-owned generated
+`{name}-postgres-tls` Secret. A user-provided Secret is never deleted.
+
 ### External
 
 Point at an existing Secret:
@@ -340,7 +359,11 @@ spec:
 
 The Secret value must be a `postgresql+asyncpg://` URL (same contract as [APME #543](https://github.com/ansible/apme/pull/543)).
 
-Switching from managed to external **does not delete** the leftover StatefulSet/PVC. Delete those objects yourself if you no longer need them.
+Switching from managed to external **does not delete** leftover managed Postgres
+objects (StatefulSet, Service, credentials/TLS Secrets, SSL ConfigMap,
+NetworkPolicy, or PVC). The operator keeps `Degraded=True` with reason
+`LeftoverManagedPostgres` while any operator-owned managed Postgres object
+remains; delete those objects yourself if you no longer need them.
 
 ## Exposure
 
@@ -355,6 +378,20 @@ kubectl get apme apme -n apme -o jsonpath='{.status.url}{"\n"}'
 ```
 
 Conditions include `Ready`, `Progressing`, `Degraded`, and `DatabaseReady`. Columns: `kubectl get apme`.
+
+## Cleanup when disabling components
+
+- Setting `components.ui: false` deletes the operator-owned `{name}-ui` Service
+  and UI Route (when the Route API is present). Same-named objects not controlled
+  by the `Apme` CR are left alone.
+- Setting `abbenay.enabled: false` deletes the operator-owned generated
+  `{name}-abbenay` token Secret and default `{name}-abbenay-config` ConfigMap.
+  The Abbenay config PVC (`{name}-abbenay-config`) is retained to preserve data;
+  delete it manually if you no longer need it. User-provided token Secrets and
+  config ConfigMaps are never deleted.
+- Setting `networkPolicy.enabled: false` deletes the operator-owned
+  `{name}-engine` and `{name}-postgres` NetworkPolicies. Same-named policies not
+  controlled by the `Apme` CR are left alone.
 
 ## Uninstall
 

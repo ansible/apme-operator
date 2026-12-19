@@ -87,7 +87,7 @@ make test
 | `make test-e2e` | Kind + ginkgo e2e (optional / slower) |
 | `make bundle` | OLM bundle generation |
 
-envtest coverage includes managed Postgres, external Secret, Abbenay on/off, and managed→external mode switch (leftover Postgres is not deleted). Fake-client unit tests cover Route garbage collection, host recreate, and image-pull status messages.
+envtest coverage includes managed Postgres, external Secret, Abbenay on/off cleanup, UI/NetworkPolicy/TLS cleanup, leftover Postgres detection across all managed objects, and managed→external mode switch (leftover Postgres is not deleted). Fake-client unit tests cover Route garbage collection, host recreate, image-pull status messages, and managed Postgres API error propagation.
 
 CI mirrors these targets: `.github/workflows/test.yml`, `prek.yml`,
 `test-e2e.yml`, and `release.yml` (on version tags).

@@ -18,8 +18,14 @@ The controller (`config/rbac/role.yaml`) creates only namespaced objects in the
 `internal/manifests/postgres/statefulset.go`), `Service`, `Route`/`Ingress`,
 `NetworkPolicy`, and `ConfigMap`/`Secret` references via `LocalObjectReference`.
 It does not create `ClusterRoleBinding` or mint tokens, and `hostNetwork`/`hostPID`
-are not used (containers use `emptySC()` → restricted profile at
-`internal/manifests/containers/containers.go:66`).
+are not used. Operand pods set hardened Pod Security fields (`RuntimeDefault`
+seccomp, no privilege escalation, drop `ALL` capabilities), disable
+ServiceAccount token automount, and managed Postgres uses the dedicated `<name>`
+ServiceAccount. The operator deliberately does not force `runAsNonRoot` or a
+numeric `runAsUser`: kubelet rejects `runAsNonRoot: true` when an image's `USER`
+is non-numeric (the default Abbenay image uses `USER abbenay`), and custom
+plugin/Postgres images may expect a different user. Shared defaults live in
+`internal/manifests/containers/security.go`.
 
 Operator images are taken from `spec.image.registry`, `spec.version`,
 `spec.database.postgres.image`, `spec.abbenay.image`, and `spec.plugins[].image`

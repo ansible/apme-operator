@@ -63,10 +63,6 @@ func pull(d resolve.Desired) corev1.PullPolicy {
 	return d.PullPolicy
 }
 
-func emptySC() *corev1.SecurityContext {
-	return &corev1.SecurityContext{}
-}
-
 // Engine is the orchestrator container.
 func Engine(d resolve.Desired) corev1.Container {
 	e := env(
@@ -107,7 +103,7 @@ func Engine(d resolve.Desired) corev1.Container {
 		Name:            "engine",
 		Image:           d.Image("engine"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(e, d),
 		Ports:           []corev1.ContainerPort{{Name: "grpc", ContainerPort: 50051}},
 		ReadinessProbe:  tcpProbe(50051, 5, 10),
@@ -123,7 +119,7 @@ func Native(d resolve.Desired) corev1.Container {
 		Name:            "native",
 		Image:           d.Image("native"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_NATIVE_VALIDATOR_LISTEN", "0.0.0.0:50055"), d),
 		ReadinessProbe:  tcpProbe(50055, 5, 10),
 		LivenessProbe:   tcpProbe(50055, 15, 30),
@@ -137,7 +133,7 @@ func OPA(d resolve.Desired) corev1.Container {
 		Name:            "opa",
 		Image:           d.Image("opa"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_OPA_VALIDATOR_LISTEN", "0.0.0.0:50054"), d),
 		ReadinessProbe:  tcpProbe(50054, 5, 10),
 		LivenessProbe:   tcpProbe(50054, 15, 30),
@@ -152,7 +148,7 @@ func Ansible(d resolve.Desired) corev1.Container {
 		Name:            "ansible",
 		Image:           d.Image("ansible"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env: withProxy(env(
 			"APME_ANSIBLE_VALIDATOR_LISTEN", "0.0.0.0:50053",
 			"APME_GALAXY_PROXY_URL", "http://127.0.0.1:8765",
@@ -170,7 +166,7 @@ func Gitleaks(d resolve.Desired) corev1.Container {
 		Name:            "gitleaks",
 		Image:           d.Image("gitleaks"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_GITLEAKS_VALIDATOR_LISTEN", "0.0.0.0:50056"), d),
 		ReadinessProbe:  tcpProbe(50056, 5, 10),
 		LivenessProbe:   tcpProbe(50056, 15, 30),
@@ -185,7 +181,7 @@ func CollectionHealth(d resolve.Desired) corev1.Container {
 		Name:            "collection-health",
 		Image:           d.Image("collection-health"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_COLLECTION_HEALTH_VALIDATOR_LISTEN", "0.0.0.0:50058"), d),
 		ReadinessProbe:  tcpProbe(50058, 5, 10),
 		LivenessProbe:   tcpProbe(50058, 15, 30),
@@ -201,7 +197,7 @@ func DepAudit(d resolve.Desired) corev1.Container {
 		Name:            "dep-audit",
 		Image:           d.Image("dep-audit"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_DEP_AUDIT_VALIDATOR_LISTEN", "0.0.0.0:50059"), d),
 		ReadinessProbe:  tcpProbe(50059, 5, 10),
 		LivenessProbe:   tcpProbe(50059, 15, 30),
@@ -221,7 +217,7 @@ func Plugin(d resolve.Desired, p resolve.ResolvedPlugin) corev1.Container {
 		Name:            "plugin-" + p.Name,
 		Image:           p.Image,
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env: withProxy(env(
 			"APME_PLUGIN_LISTEN", fmt.Sprintf("0.0.0.0:%d", p.Port),
 		), d),
@@ -258,7 +254,7 @@ func GalaxyProxy(d resolve.Desired) corev1.Container {
 		Name:            "galaxy-proxy",
 		Image:           d.Image("galaxy-proxy"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(e, d),
 		ReadinessProbe:  tcpProbe(8765, 5, 10),
 		LivenessProbe:   tcpProbe(8765, 10, 30),
@@ -284,7 +280,7 @@ cat /hub-ca/ca-bundle.crt >> "$BUNDLE"
 `
 	return corev1.Container{
 		Name: "init-galaxy-ca", Image: d.Image("galaxy-proxy"),
-		ImagePullPolicy: pull(d), SecurityContext: emptySC(),
+		ImagePullPolicy: pull(d), SecurityContext: HardenedSecurityContext(),
 		Command: []string{"/bin/sh", "-c", script},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "galaxy-ca", MountPath: "/hub-ca", ReadOnly: true},
@@ -342,7 +338,7 @@ func Gateway(d resolve.Desired) corev1.Container {
 		Name:            "gateway",
 		Image:           d.Image("gateway"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(e, d),
 		Ports: []corev1.ContainerPort{
 			{Name: "gateway-grpc", ContainerPort: 50060},
@@ -366,7 +362,7 @@ func UI(d resolve.Desired) corev1.Container {
 		Name:            "ui",
 		Image:           d.Image("ui"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Env: withProxy([]corev1.EnvVar{
 			{Name: "APP_CONFIG_app_baseUrl", Value: d.UIBaseURL},
 			{Name: "APP_CONFIG_backend_baseUrl", Value: d.UIBaseURL},
@@ -398,7 +394,7 @@ func Abbenay(d resolve.Desired) corev1.Container {
 		Name:            "abbenay",
 		Image:           d.AbbenayImage,
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Args:            []string{"web", "--host", "127.0.0.1", "--port", "8787", "--grpc-host", "127.0.0.1", "--grpc-port", "50057"},
 		Env: withProxy([]corev1.EnvVar{
 			secretRef("APME_ABBENAY_TOKEN", d.AbbenayTokenName, d.AbbenayTokenKey),
@@ -438,7 +434,7 @@ cat /db-ca/ca.crt >> "$BUNDLE"
 		Name:            "init-db-ca",
 		Image:           d.Image("gateway"),
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Command:         []string{"/bin/sh", "-c", script},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "db-ca", MountPath: "/db-ca", ReadOnly: true},
@@ -453,7 +449,7 @@ func InitAbbenayConfig(d resolve.Desired) corev1.Container {
 		Name:            "init-abbenay-config",
 		Image:           d.AbbenayImage,
 		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
+		SecurityContext: HardenedSecurityContext(),
 		Command: []string{"sh", "-c",
 			"mkdir -p /mnt/config/abbenay; if [ ! -f /mnt/config/abbenay/config.yaml ]; then cp /seed/config.yaml /mnt/config/abbenay/config.yaml; fi"},
 		VolumeMounts: []corev1.VolumeMount{

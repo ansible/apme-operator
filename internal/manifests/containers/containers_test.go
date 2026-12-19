@@ -1,6 +1,7 @@
 package containers
 
 import (
+	"fmt"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -158,4 +159,63 @@ func TestPluginContainer(t *testing.T) {
 	if c.VolumeMounts[0].Name != PluginConfigVolumeName("orgpolicy") {
 		t.Fatalf("vol=%s", c.VolumeMounts[0].Name)
 	}
+}
+
+func TestContainersUseHardenedSecurityContext(t *testing.T) {
+	d := resolve.Desired{
+		Name:             "apme",
+		Namespace:        "default",
+		Registry:         "quay.io/ansible",
+		Version:          "test",
+		AbbenayImage:     "ghcr.io/redhat-developer/abbenay:test",
+		AbbenayTokenName: "apme-abbenay",
+		AbbenayTokenKey:  "token",
+	}
+	cases := []corev1.Container{
+		Engine(d),
+		Native(d),
+		OPA(d),
+		Ansible(d),
+		Gitleaks(d),
+		CollectionHealth(d),
+		DepAudit(d),
+		Plugin(d, resolve.ResolvedPlugin{Name: "sample", Image: "example/plugin:1", Port: 50100}),
+		GalaxyProxy(d),
+		Gateway(d),
+		UI(d),
+		Abbenay(d),
+		InitGalaxyCABundle(d),
+		InitDBCABundle(d),
+		InitAbbenayConfig(d),
+	}
+	for _, c := range cases {
+		if err := ValidateHardenedContainer(c); err != nil {
+			t.Fatalf("container %s: %v", c.Name, err)
+		}
+	}
+}
+
+// ValidateHardenedContainer checks the shared operand hardening fields and
+// verifies that runAsNonRoot is not forced without a numeric UID.
+func ValidateHardenedContainer(c corev1.Container) error {
+	if c.SecurityContext == nil {
+		return fmt.Errorf("nil SecurityContext")
+	}
+	sc := c.SecurityContext
+	if sc.RunAsNonRoot != nil {
+		return fmt.Errorf("runAsNonRoot must not be forced without a numeric non-root UID")
+	}
+	if sc.RunAsUser != nil {
+		return fmt.Errorf("runAsUser must not be forced")
+	}
+	if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
+		return fmt.Errorf("allowPrivilegeEscalation must be false")
+	}
+	if sc.Capabilities == nil || len(sc.Capabilities.Drop) != 1 || sc.Capabilities.Drop[0] != "ALL" {
+		return fmt.Errorf("capabilities.drop must be [ALL], got %v", sc.Capabilities)
+	}
+	if sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		return fmt.Errorf("seccompProfile must be RuntimeDefault")
+	}
+	return nil
 }
