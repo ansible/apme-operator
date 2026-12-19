@@ -2,12 +2,16 @@ package resolve
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	apmev1alpha1 "github.com/ansible/apme-operator/api/v1alpha1"
 )
@@ -85,6 +89,9 @@ type Desired struct {
 	CollectionHealth bool
 	DepAudit         bool
 	UI               bool
+	// BackstageBaseURL is the validated browser origin of the UI.
+	// Empty only when the UI is disabled.
+	BackstageBaseURL string
 
 	Plugins []ResolvedPlugin
 
@@ -186,6 +193,9 @@ func From(cr *apmev1alpha1.Apme) Desired {
 	if d.Version == "" {
 		d.Version = apmev1alpha1.DefaultVersion
 	}
+	if d.UI && cr.Spec.Backstage != nil {
+		d.BackstageBaseURL = cr.Spec.Backstage.BaseURL
+	}
 	if ref := cr.Spec.GalaxyProxy.TLS.CABundleConfigMapRef; ref != nil {
 		d.GalaxyCAConfigMap = ref.Name
 		d.GalaxyCAKey = ref.Key
@@ -203,7 +213,7 @@ func From(cr *apmev1alpha1.Apme) Desired {
 		d.Replicas = 1
 	}
 
-	d.RouteEnabled = defaultTrue(cr.Spec.Exposure.Route.Enabled)
+	d.RouteEnabled = cr.Spec.Exposure.Route.Enabled
 	d.RouteTermination = cr.Spec.Exposure.Route.TLS.Termination
 	if d.RouteTermination == "" {
 		d.RouteTermination = "edge"
@@ -327,4 +337,45 @@ func clusterProxyEnv() []corev1.EnvVar {
 // Image returns registry/apme-{component}:version.
 func (d Desired) Image(component string) string {
 	return d.Registry + "/apme-" + component + ":" + d.Version
+}
+
+// GatewayPath preserves the versioned Gateway API alongside the UI's routes.
+// The Backstage UI proxies /api/v1 to the Gateway; without a UI the Gateway
+// owns the whole origin.
+func (d Desired) GatewayPath() string {
+	if !d.UI {
+		return "/"
+	}
+	return "/api/v1"
+}
+
+// ResolveBackstageExposure validates the browser origin and defaults managed hosts to its DNS name.
+func (d *Desired) ResolveBackstageExposure() error {
+	if d.BackstageBaseURL == "" {
+		return nil
+	}
+	origin, err := url.Parse(d.BackstageBaseURL)
+	if err != nil {
+		return fmt.Errorf("spec.backstage.baseURL is not a valid URL")
+	}
+	if port := origin.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return fmt.Errorf("spec.backstage.baseURL port must be between 1 and 65535")
+		}
+	}
+	origin.Host = strings.ToLower(origin.Host)
+	host := origin.Hostname()
+	if net.ParseIP(host) == nil {
+		if problems := validation.IsDNS1123Subdomain(host); len(problems) != 0 {
+			return fmt.Errorf("spec.backstage.baseURL host must be a DNS name or an IP address")
+		}
+		if d.RouteHost == "" {
+			d.RouteHost = host
+		}
+		if d.IngressHost == "" {
+			d.IngressHost = host
+		}
+	}
+	d.BackstageBaseURL = origin.String()
+	return nil
 }

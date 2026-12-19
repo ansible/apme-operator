@@ -347,23 +347,28 @@ func Gateway(d resolve.Desired) corev1.Container {
 	}
 }
 
-// UI is the nginx SPA.
+// UI is the RHDH Local Backstage host alongside the Gateway. The image is
+// {registry}/apme-ui:{version}, which must be a Backstage-host build — the
+// SPA builds of older APME releases are not supported.
 func UI(d resolve.Desired) corev1.Container {
+	startupProbe := httpProbe("/.backstage/health/v1/readiness", "ui-http", 0, 5)
+	startupProbe.FailureThreshold = 24
+
 	return corev1.Container{
 		Name:            "ui",
 		Image:           d.Image("ui"),
 		ImagePullPolicy: pull(d),
 		SecurityContext: emptySC(),
-		Env:             withProxy(env("APME_API_BACKEND", "http://127.0.0.1:8080"), d),
-		Ports:           []corev1.ContainerPort{{Name: "ui-http", ContainerPort: 8081}},
-		LivenessProbe:   httpProbe("/", "ui-http", 5, 30),
-		ReadinessProbe:  httpProbe("/", "ui-http", 3, 10),
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: "nginx-cache", MountPath: "/var/cache/nginx"},
-			{Name: "nginx-run", MountPath: "/var/run"},
-			{Name: "nginx-conf", MountPath: "/etc/nginx/conf.d"},
-		},
-		Resources: resources(d),
+		Env: withProxy([]corev1.EnvVar{
+			{Name: "APP_CONFIG_app_baseUrl", Value: d.BackstageBaseURL},
+			{Name: "APP_CONFIG_backend_baseUrl", Value: d.BackstageBaseURL},
+			{Name: "APP_CONFIG_backend_cors_origin", Value: d.BackstageBaseURL},
+		}, d),
+		Ports:          []corev1.ContainerPort{{Name: "ui-http", ContainerPort: 8081}},
+		StartupProbe:   startupProbe,
+		LivenessProbe:  httpProbe("/.backstage/health/v1/liveness", "ui-http", 5, 30),
+		ReadinessProbe: httpProbe("/.backstage/health/v1/readiness", "ui-http", 3, 10),
+		Resources:      resources(d),
 	}
 }
 
@@ -403,7 +408,6 @@ func Abbenay(d resolve.Desired) corev1.Container {
 	}
 }
 
-// InitNginx copies stock nginx conf into a writable emptyDir.
 // InitDBCABundle merges the system CA bundle with the managed Postgres CA so
 // Gateway can use sslmode=verify-full without breaking outbound HTTPS trust.
 func InitDBCABundle(d resolve.Desired) corev1.Container {
@@ -432,17 +436,6 @@ cat /db-ca/ca.crt >> "$BUNDLE"
 			{Name: "db-ca", MountPath: "/db-ca", ReadOnly: true},
 			{Name: "db-ca-bundle", MountPath: "/work"},
 		},
-	}
-}
-
-func InitNginx(d resolve.Desired) corev1.Container {
-	return corev1.Container{
-		Name:            "init-nginx-conf",
-		Image:           d.Image("ui"),
-		ImagePullPolicy: pull(d),
-		SecurityContext: emptySC(),
-		Command:         []string{"sh", "-c", "cp -a -r --no-preserve=mode,ownership,timestamps /etc/nginx/conf.d/. /mnt/conf.d/"},
-		VolumeMounts:    []corev1.VolumeMount{{Name: "nginx-conf", MountPath: "/mnt/conf.d"}},
 	}
 }
 

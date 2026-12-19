@@ -11,15 +11,9 @@ func Ingress(d resolve.Desired) *networkingv1.Ingress {
 	pathType := networkingv1.PathTypePrefix
 	var paths []networkingv1.HTTPIngressPath
 	if d.UI {
-		paths = []networkingv1.HTTPIngressPath{
-			httpPath("/", pathType, d.Name+"-ui", 8081),
-			httpPath("/api", pathType, d.Name+"-gateway", 8080),
-		}
-	} else {
-		paths = []networkingv1.HTTPIngressPath{
-			httpPath("/", pathType, d.Name+"-gateway", 8080),
-		}
+		paths = append(paths, httpPath("/", pathType, d.Name+"-ui", 8081))
 	}
+	paths = append(paths, httpPath(d.GatewayPath(), pathType, d.Name+"-gateway", 8080))
 	ing := &networkingv1.Ingress{
 		TypeMeta:   typeMeta("Ingress", "networking.k8s.io/v1"),
 		ObjectMeta: meta(d.Name, d.Namespace, componentEngine, d),

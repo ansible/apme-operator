@@ -14,7 +14,7 @@ The operator reconciles a namespaced `Apme` custom resource into the **Simple** 
 |----------|-----------|
 | Simple topology (`status.topology: Simple`) | Split / Gateway-outside topology |
 | Managed or external Postgres | Backup / Restore CRDs |
-| OpenShift Routes (default) and optional Ingress | Multi-replica Simple deployments |
+| Opt-in OpenShift Routes and Ingress | Multi-replica Simple deployments |
 
 ## Quick start
 
@@ -55,7 +55,7 @@ kubectl create namespace apme --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -n apme -f config/samples/apme_v1alpha1_apme.yaml
 ```
 
-Optionally set `spec.exposure.route.host` in the sample to a custom hostname (requires `routes/custom-host` on the operator SA, which the install manifests grant). Omit `host` to use the OpenShift default.
+The sample sets `spec.backstage.baseURL` — the browser origin of the RHDH Local UI, which every UI-enabled `Apme` requires. Optionally set `spec.exposure.route.host` to a custom hostname (requires `routes/custom-host` on the operator SA, which the install manifests grant); by default the Route reuses the `baseURL` hostname.
 
 Check status:
 

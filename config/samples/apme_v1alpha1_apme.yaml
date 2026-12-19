@@ -8,6 +8,10 @@ metadata:
 spec:
   version: "2026.12.1"
   replicas: 1
+  # Browser origin of the RHDH Local UI (components.ui defaults to true, so
+  # this is required). Must be the URL users visit, without a path.
+  backstage:
+    baseURL: https://apme.apps.example.com
   # Optional additional trust for private Automation Hub downloads.
   # galaxyProxy:
   #   tls:
@@ -24,7 +28,7 @@ spec:
     route:
       enabled: true
       # Optional: set a custom host (needs routes/custom-host RBAC).
-      # Omit host to use the OpenShift-assigned default hostname.
+      # Omit host to reuse the baseURL hostname.
       # host: apme.apps.example.com
   abbenay:
     enabled: false

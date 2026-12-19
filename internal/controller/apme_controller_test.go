@@ -18,8 +18,6 @@ import (
 	"github.com/ansible/apme-operator/internal/resolve"
 )
 
-func boolPtr(v bool) *bool { return &v }
-
 func reconcileN(ctx context.Context, r *ApmeReconciler, nn types.NamespacedName, n int) {
 	GinkgoHelper()
 	for i := 0; i < n; i++ {
@@ -81,10 +79,39 @@ var _ = Describe("Apme Controller", func() {
 		}
 	})
 
+	It("requires spec.backstage.baseURL when the UI is enabled", func() {
+		nn := types.NamespacedName{Name: "apme-nourl", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace}}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spec.backstage.baseURL"))
+		got := &apmev1alpha1.Apme{}
+		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
+		for _, c := range got.Status.Conditions {
+			if c.Type == "Ready" {
+				Expect(c.Status).To(Equal(metav1.ConditionFalse))
+				Expect(c.Message).To(ContainSubstring("spec.backstage.baseURL"))
+			}
+			if c.Type == "Degraded" {
+				Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			}
+		}
+
+		By("recovering once the origin is set")
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		cr.Spec.Backstage = &apmev1alpha1.BackstageSpec{BaseURL: "http://apme-nourl.example.com"}
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		reconcileN(ctx, r, nn, 2)
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(hasContainer(dep, "ui")).To(BeTrue())
+	})
 	It("rolls the proxy when Hub CA content changes and rejects invalid bundles", func() {
 		nn := types.NamespacedName{Name: "apme-hub-ca", Namespace: "default"}
 		cr := &apmev1alpha1.Apme{ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace}}
-		cr.Spec.Exposure.Route.Enabled = boolPtr(false)
+		cr.Spec.Backstage = &apmev1alpha1.BackstageSpec{BaseURL: "http://apme-hub-ca.example.com"}
 		cr.Spec.GalaxyProxy.TLS.CABundleConfigMapRef = &apmev1alpha1.ConfigMapKeyRef{Name: "test-hub-ca"}
 		cert, err := postgres.NewTLSSecret(resolve.From(cr))
 		Expect(err).NotTo(HaveOccurred())
@@ -115,9 +142,7 @@ var _ = Describe("Apme Controller", func() {
 		cr := &apmev1alpha1.Apme{
 			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
 			Spec: apmev1alpha1.ApmeSpec{
-				Exposure: apmev1alpha1.ExposureSpec{
-					Route: apmev1alpha1.RouteSpec{Enabled: boolPtr(false)},
-				},
+				Backstage: &apmev1alpha1.BackstageSpec{BaseURL: "http://apme-managed.example.com"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
@@ -206,8 +231,8 @@ var _ = Describe("Apme Controller", func() {
 		cr := &apmev1alpha1.Apme{
 			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
 			Spec: apmev1alpha1.ApmeSpec{
-				Abbenay:  apmev1alpha1.AbbenaySpec{Enabled: true},
-				Exposure: apmev1alpha1.ExposureSpec{Route: apmev1alpha1.RouteSpec{Enabled: boolPtr(false)}},
+				Abbenay:   apmev1alpha1.AbbenaySpec{Enabled: true},
+				Backstage: &apmev1alpha1.BackstageSpec{BaseURL: "http://apme-ai.example.com"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
@@ -233,7 +258,7 @@ var _ = Describe("Apme Controller", func() {
 		cr2 := &apmev1alpha1.Apme{
 			ObjectMeta: metav1.ObjectMeta{Name: off.Name, Namespace: off.Namespace},
 			Spec: apmev1alpha1.ApmeSpec{
-				Exposure: apmev1alpha1.ExposureSpec{Route: apmev1alpha1.RouteSpec{Enabled: boolPtr(false)}},
+				Backstage: &apmev1alpha1.BackstageSpec{BaseURL: "http://apme-noai.example.com"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, cr2)).To(Succeed())
@@ -258,7 +283,7 @@ var _ = Describe("Apme Controller", func() {
 				Database: apmev1alpha1.DatabaseSpec{
 					ConnectionSecretRef: apmev1alpha1.SecretKeyRef{Name: "ext-db", Key: "database-url"},
 				},
-				Exposure: apmev1alpha1.ExposureSpec{Route: apmev1alpha1.RouteSpec{Enabled: boolPtr(false)}},
+				Backstage: &apmev1alpha1.BackstageSpec{BaseURL: "http://apme-ext.example.com"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
@@ -297,7 +322,7 @@ var _ = Describe("Apme Controller", func() {
 		cr := &apmev1alpha1.Apme{
 			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
 			Spec: apmev1alpha1.ApmeSpec{
-				Exposure: apmev1alpha1.ExposureSpec{Route: apmev1alpha1.RouteSpec{Enabled: boolPtr(false)}},
+				Backstage: &apmev1alpha1.BackstageSpec{BaseURL: "http://apme-plugins.example.com"},
 				Plugins: []apmev1alpha1.PluginSpec{
 					{
 						Name:         "orgpolicy",
@@ -385,7 +410,7 @@ var _ = Describe("Apme Controller", func() {
 		cr := &apmev1alpha1.Apme{
 			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
 			Spec: apmev1alpha1.ApmeSpec{
-				Exposure: apmev1alpha1.ExposureSpec{Route: apmev1alpha1.RouteSpec{Enabled: boolPtr(false)}},
+				Backstage: &apmev1alpha1.BackstageSpec{BaseURL: "http://apme-switch.example.com"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, cr)).To(Succeed())

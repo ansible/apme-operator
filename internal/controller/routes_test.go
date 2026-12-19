@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,17 +34,75 @@ func routeScheme(t *testing.T) *runtime.Scheme {
 
 func testDesired() resolve.Desired {
 	ui := true
-	route := true
 	cr := &apmev1alpha1.Apme{
 		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default"},
 		Spec: apmev1alpha1.ApmeSpec{
 			Components: apmev1alpha1.ComponentsSpec{UI: &ui},
 			Exposure: apmev1alpha1.ExposureSpec{
-				Route: apmev1alpha1.RouteSpec{Enabled: &route, Host: "apme.apps.example.com"},
+				Route: apmev1alpha1.RouteSpec{Enabled: true, Host: "apme.apps.example.com"},
 			},
 		},
 	}
 	return resolve.From(cr)
+}
+
+func TestPublicURLPreservesBackstageOrigin(t *testing.T) {
+	const origin = "http://apme.example.com:8081"
+	d := testDesired()
+	d.IngressEnabled = true
+	d.BackstageBaseURL = origin
+	r := &ApmeReconciler{}
+	if got := r.publicURL(context.Background(), d); got != origin {
+		t.Errorf("public URL = %q, want %q", got, origin)
+	}
+}
+
+func TestDeleteOwnedIngress(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	d := testDesired()
+	scheme := routeScheme(t)
+	g.Expect(networkingv1.AddToScheme(scheme)).To(Succeed())
+	cr := &apmev1alpha1.Apme{ObjectMeta: metav1.ObjectMeta{Name: d.Name, Namespace: d.Namespace, UID: "apme-uid"}}
+	ingress := manifests.Ingress(d)
+	r := &ApmeReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(ingress).Build(), Scheme: scheme}
+	key := client.ObjectKeyFromObject(ingress)
+
+	g.Expect(r.deleteOwnedIngress(ctx, cr, d)).To(Succeed())
+	g.Expect(r.Get(ctx, key, ingress)).To(Succeed())
+	g.Expect(controllerutil.SetControllerReference(cr, ingress, scheme)).To(Succeed())
+	g.Expect(r.Update(ctx, ingress)).To(Succeed())
+	g.Expect(r.deleteOwnedIngress(ctx, cr, d)).To(Succeed())
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, key, ingress))).To(BeTrue())
+}
+
+func TestBackstageRequiresBothNewRoutesToBeAdmitted(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	d := testDesired()
+	d.BackstageBaseURL = "https://" + d.RouteHost
+	uiRoute := manifests.UIRoute(d)
+	apiRoute := manifests.APIRoute(d)
+	admitted := []interface{}{map[string]interface{}{
+		"host": d.RouteHost,
+		"conditions": []interface{}{map[string]interface{}{
+			"type": "Admitted", "status": "True",
+		}},
+	}}
+	for _, route := range []*unstructured.Unstructured{uiRoute, apiRoute} {
+		g.Expect(unstructured.SetNestedSlice(route.Object, admitted, "status", "ingress")).To(Succeed())
+	}
+	scheme := routeScheme(t)
+	r := &ApmeReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(uiRoute).Build(), Scheme: scheme}
+	g.Expect(r.backstageRoutesAdmitted(ctx, d)).To(BeFalse())
+	g.Expect(r.Create(ctx, apiRoute)).To(Succeed())
+	g.Expect(r.backstageRoutesAdmitted(ctx, d)).To(BeTrue())
+
+	// A stale API Route shape (e.g. pre-Backstage path) still blocks readiness.
+	stale := apiRoute.DeepCopy()
+	g.Expect(unstructured.SetNestedField(stale.Object, "/api", "spec", "path")).To(Succeed())
+	g.Expect(r.Update(ctx, stale)).To(Succeed())
+	g.Expect(r.backstageRoutesAdmitted(ctx, d)).To(BeFalse())
 }
 
 func TestEnsureRoutesGarbageCollects(t *testing.T) {

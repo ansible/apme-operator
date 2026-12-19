@@ -12,12 +12,11 @@ import (
 
 func TestRouteOmitsEmptyHost(t *testing.T) {
 	ui := true
-	enabled := true
 	d := resolve.From(&apmev1alpha1.Apme{
 		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default"},
 		Spec: apmev1alpha1.ApmeSpec{
 			Components: apmev1alpha1.ComponentsSpec{UI: &ui},
-			Exposure:   apmev1alpha1.ExposureSpec{Route: apmev1alpha1.RouteSpec{Enabled: &enabled}},
+			Exposure:   apmev1alpha1.ExposureSpec{Route: apmev1alpha1.RouteSpec{Enabled: true}},
 		},
 	})
 	rt := UIRoute(d)
@@ -36,13 +35,12 @@ func TestRouteOmitsEmptyHost(t *testing.T) {
 
 func TestRouteSetsCustomHost(t *testing.T) {
 	ui := true
-	enabled := true
 	d := resolve.From(&apmev1alpha1.Apme{
 		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default"},
 		Spec: apmev1alpha1.ApmeSpec{
 			Components: apmev1alpha1.ComponentsSpec{UI: &ui},
 			Exposure: apmev1alpha1.ExposureSpec{
-				Route: apmev1alpha1.RouteSpec{Enabled: &enabled, Host: "apme.apps.example.com"},
+				Route: apmev1alpha1.RouteSpec{Enabled: true, Host: "apme.apps.example.com"},
 			},
 		},
 	})
@@ -55,7 +53,7 @@ func TestRouteSetsCustomHost(t *testing.T) {
 		t.Fatalf("host=%s", host)
 	}
 	path, _, _ := unstructured.NestedString(rt.Object, "spec", "path")
-	if path != "/api" {
+	if path != "/api/v1" {
 		t.Fatalf("path=%s", path)
 	}
 }

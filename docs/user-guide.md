@@ -77,11 +77,12 @@ Samples in-repo:
 | `image.registry` | `quay.io/ansible`; images are `{registry}/apme-{name}:{version}` |
 | `replicas` | `1` (maximum 1 in v1) |
 | `components.*` | Optional toggles (`gitleaks`, `collectionHealth`, `depAudit`, `ui`); omitted booleans default **true** |
+| `backstage.baseURL` | Browser-facing origin of the RHDH Local UI. **Required** whenever `components.ui` is enabled (the default) |
 | `plugins` | Optional third-party Plugin sidecars; omitted/empty = none (see below) |
 | `database` | Managed Postgres unless `connectionSecretRef.name` is set |
 | `storage` | PVC sizes for sessions and Galaxy proxy cache |
 | `galaxyProxy.tls` | Default collection-download verification and optional Hub CA ConfigMap |
-| `exposure.route` | Enabled by default on OpenShift; `host` optional (OpenShift default when empty) |
+| `exposure.route` | **Opt-in** (`enabled: false` by default); needs an HTTPS `backstage.baseURL` with a DNS hostname when the UI is on. `host` defaults to the baseURL hostname |
 | `exposure.ingress` | Optional vanilla Kubernetes Ingress |
 | `abbenay` | AI sidecar; **off** by default |
 | `resources` | Optional floor overrides applied to every APME container |
@@ -101,6 +102,45 @@ Examples with defaults: `quay.io/ansible/apme-engine:2026.12.1`, `…/apme-ui:20
 - They are **not** operator git tags (`v0.1.0`) and **not** Helm chart SHA digests unless that digest is also tagged on the Quay `apme-*` repositories.
 - Set `spec.version` to a tag that exists on Quay for your registry; use `spec.image.pullSecrets` / a mirror registry when pulling privately.
 - If a tag is missing, pods show `ImagePullBackOff` and the `Apme` status surfaces an `ImagePullError` / waiting message with the resolved image name.
+
+### UI (RHDH Local Backstage)
+
+The UI is the RHDH Local Backstage host, deployed as the `ui` container from
+`{registry}/apme-ui:{version}` — the same shared tag as every other APME
+container. `spec.version` must select an APME release whose `apme-ui` image is
+the Backstage host (the legacy nginx SPA builds are not supported by this
+operator).
+
+`spec.backstage.baseURL` sets the browser origin and is required whenever the
+UI is enabled (the default); the reconcile fails with a clear message until it
+is set. Disable the UI entirely with `components.ui: false` (headless, API-only
+deployment on `/`).
+
+```yaml
+spec:
+  backstage:
+    baseURL: https://apme.apps.example.com
+  exposure:
+    route:
+      enabled: true
+```
+
+Routes and Ingress default their host to the origin's DNS hostname; set
+`exposure.route.host` or `exposure.ingress.host` to override (Route custom
+hosts need `routes/custom-host` RBAC). An enabled OpenShift Route requires a
+DNS hostname and an **HTTPS** origin, so Routes are opt-in
+(`exposure.route.enabled: true`). For an IP origin, use a hostless Ingress or
+an external proxy. When a proxy provides the browser origin, set the managed
+host to the hostname that the proxy sends upstream.
+
+The UI serves its own auth and plugin endpoints and proxies `/api/v1` to the
+Gateway over pod-local HTTP; the Gateway keeps the versioned API on
+`/api/v1` beside the UI. This is the personal RHDH profile with guest sign-in
+and shared APME access: anyone who can reach the origin can use the instance.
+Use it on a trusted cluster or behind access controls. To use port forwarding
+without a managed external endpoint, leave Routes and Ingress disabled and use
+`http://localhost:8081` when forwarding the UI service to that port. The UI
+service is always reachable within the cluster.
 
 ### Third-party plugins (`spec.plugins`)
 
@@ -251,8 +291,8 @@ Switching from managed to external **does not delete** the leftover StatefulSet/
 
 ## Exposure
 
-- **Route (OpenShift):** `spec.exposure.route.enabled` defaults true. Leave `host` empty for the OpenShift default hostname, or set a custom host. Custom hosts require the operator ServiceAccount to have `create` on `route.openshift.io/routes/custom-host` (included in the bundled ClusterRole). If that permission is missing, status sets `Degraded=True` with reason `RoutePermissionDenied`.
-- Disabling Routes (`enabled: false`) or turning off `components.ui` deletes only Routes owned by the `Apme` CR. Changing `host` recreates owned Routes so the new host converges without manual deletion.
+- **Route (OpenShift):** opt-in — `spec.exposure.route.enabled` defaults false because the Backstage UI pins its browser origin. When enabled, `host` defaults to the `backstage.baseURL` hostname; a custom host requires the operator ServiceAccount to have `create` on `route.openshift.io/routes/custom-host` (included in the bundled ClusterRole). If that permission is missing, status sets `Degraded=True` with reason `RoutePermissionDenied`.
+- Disabling Routes (`enabled: false`) or turning off `components.ui` deletes only Routes owned by the `Apme` CR; a disabled Ingress is deleted the same way. Changing `host` recreates owned Routes so the new host converges without manual deletion.
 - **Ingress:** set `spec.exposure.ingress.enabled: true` plus `host` / `className` / annotations / TLS as needed.
 
 Status surfaces a public URL when ready:

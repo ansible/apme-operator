@@ -92,6 +92,21 @@ spec:
                         type: string
                     type: object
                 type: object
+              backstage:
+                description: |-
+                  Backstage configures the browser origin of the RHDH Local UI.
+                  Required whenever components.ui is enabled (the default).
+                properties:
+                  baseURL:
+                    description: |-
+                      BaseURL is the browser-facing origin, with a scheme and optional port.
+                      Set it to the Route or Ingress URL without a path or trailing slash.
+                      Required when components.ui is enabled (the default).
+                    pattern: ^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$
+                    type: string
+                required:
+                - baseURL
+                type: object
               components:
                 description: Components toggles optional sidecars/validators. Omitted
                   fields default true.
@@ -103,6 +118,9 @@ spec:
                   gitleaks:
                     type: boolean
                   ui:
+                    description: |-
+                      UI toggles the RHDH Local Backstage UI container. Defaults true;
+                      requires spec.backstage.baseURL when enabled.
                     type: boolean
                 type: object
               database:
@@ -232,12 +250,15 @@ spec:
                         type: string
                     type: object
                   route:
-                    description: RouteSpec is the OpenShift Route. Enabled defaults
-                      true.
+                    description: |-
+                      RouteSpec is the OpenShift Route. Enabled defaults false: Routes are
+                      created only on explicit opt-in because the Backstage UI pins its origin.
                     properties:
                       enabled:
-                        description: Enabled defaults true. Use a pointer so false
-                          is distinguishable.
+                        description: |-
+                          Enabled defaults false. When true the operator creates <name>-ui and
+                          <name>-api Routes, which requires an HTTPS spec.backstage.baseURL with
+                          a DNS hostname (or components.ui: false for an API-only Route).
                         type: boolean
                       host:
                         description: |-

@@ -8,6 +8,9 @@ metadata:
 spec:
   version: "2026.12.1"
   replicas: 1
+  # Browser origin of the RHDH Local UI (required while the UI is on).
+  backstage:
+    baseURL: https://apme.apps.example.com
   # Third-party Plugin sidecars (org-supplied images). Omitted/empty = none.
   # Engine discovers each via APME_PLUGIN_<NAME>_ADDRESS (ADR-042).
   plugins:

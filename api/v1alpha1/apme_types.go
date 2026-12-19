@@ -73,6 +73,11 @@ type ApmeSpec struct {
 	// +optional
 	Components ComponentsSpec `json:"components,omitempty"`
 
+	// Backstage configures the browser origin of the RHDH Local UI.
+	// Required whenever components.ui is enabled (the default).
+	// +optional
+	Backstage *BackstageSpec `json:"backstage,omitempty"`
+
 	// Plugins are optional third-party Plugin sidecars in the Simple pod.
 	// Omitted or empty means no plugin containers. Each entry uses an
 	// org-supplied image (not {registry}/apme-{name}:{version}).
@@ -133,8 +138,20 @@ type ComponentsSpec struct {
 	CollectionHealth *bool `json:"collectionHealth,omitempty"`
 	// +optional
 	DepAudit *bool `json:"depAudit,omitempty"`
+	// UI toggles the RHDH Local Backstage UI container. Defaults true;
+	// requires spec.backstage.baseURL when enabled.
 	// +optional
 	UI *bool `json:"ui,omitempty"`
+}
+
+// BackstageSpec configures the RHDH Local UI origin. The UI ships guest
+// sign-in, so anyone who can reach the origin can use the instance.
+type BackstageSpec struct {
+	// BaseURL is the browser-facing origin, with a scheme and optional port.
+	// Set it to the Route or Ingress URL without a path or trailing slash.
+	// Required when components.ui is enabled (the default).
+	// +kubebuilder:validation:Pattern=`^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`
+	BaseURL string `json:"baseURL"`
 }
 
 // PluginSpec is one third-party Plugin sidecar in the Simple pod.
@@ -235,11 +252,14 @@ type ExposureSpec struct {
 	Ingress IngressSpec `json:"ingress,omitempty"`
 }
 
-// RouteSpec is the OpenShift Route. Enabled defaults true.
+// RouteSpec is the OpenShift Route. Enabled defaults false: Routes are
+// created only on explicit opt-in because the Backstage UI pins its origin.
 type RouteSpec struct {
-	// Enabled defaults true. Use a pointer so false is distinguishable.
+	// Enabled defaults false. When true the operator creates <name>-ui and
+	// <name>-api Routes, which requires an HTTPS spec.backstage.baseURL with
+	// a DNS hostname (or components.ui: false for an API-only Route).
 	// +optional
-	Enabled *bool `json:"enabled,omitempty"`
+	Enabled bool `json:"enabled,omitempty"`
 	// Host is an optional custom Route hostname. When empty, OpenShift assigns
 	// a default host (requires routes/custom-host only when Host is set).
 	// +optional

@@ -53,9 +53,6 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 	if d.GeneratePostgres {
 		inits = append(inits, containers.InitDBCABundle(d))
 	}
-	if d.UI {
-		inits = append(inits, containers.InitNginx(d))
-	}
 	if d.Abbenay {
 		inits = append(inits, containers.InitAbbenayConfig(d))
 	}
@@ -100,13 +97,6 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 				},
 			},
 			emptyVol("db-ca-bundle"),
-		)
-	}
-	if d.UI {
-		vols = append(vols,
-			emptyVol("nginx-cache"),
-			emptyVol("nginx-run"),
-			emptyVol("nginx-conf"),
 		)
 	}
 	if d.Abbenay {

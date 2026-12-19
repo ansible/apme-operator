@@ -21,11 +21,60 @@ func TestFromManagedDefaults(t *testing.T) {
 	if !d.UI || !d.Gitleaks || d.Abbenay {
 		t.Fatalf("components ui=%v gitleaks=%v abbenay=%v", d.UI, d.Gitleaks, d.Abbenay)
 	}
+	if d.BackstageBaseURL != "" {
+		t.Fatalf("backstage baseURL=%q", d.BackstageBaseURL)
+	}
+	if d.RouteEnabled {
+		t.Fatalf("RouteEnabled=%v, Routes are opt-in", d.RouteEnabled)
+	}
 	if d.DatabaseSecretName != "apme-postgres" {
 		t.Fatalf("secret=%s", d.DatabaseSecretName)
 	}
 	if !d.GeneratePostgresTLS || d.PostgresTLSSecretName != "apme-postgres-tls" {
 		t.Fatalf("tls generate=%v secret=%s", d.GeneratePostgresTLS, d.PostgresTLSSecretName)
+	}
+}
+
+func TestResolveBackstageExposure(t *testing.T) {
+	tests := []struct {
+		origin     string
+		wantOrigin string
+		wantHost   string
+	}{
+		{origin: "http://APME.example.com:8081", wantOrigin: "http://apme.example.com:8081", wantHost: "apme.example.com"},
+		{origin: "http://[::1]:8081", wantOrigin: "http://[::1]:8081"},
+		{origin: "https://apme.example.com:65536"},
+		{origin: "http://[:::]:8081"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.origin, func(t *testing.T) {
+			d := Desired{BackstageBaseURL: tt.origin}
+			err := d.ResolveBackstageExposure()
+			if tt.wantOrigin == "" {
+				if err == nil {
+					t.Fatal("expected the invalid origin to be rejected")
+				}
+				return
+			}
+			if err != nil || d.BackstageBaseURL != tt.wantOrigin || d.RouteHost != tt.wantHost || d.IngressHost != tt.wantHost {
+				t.Errorf("origin=%q route host=%q ingress host=%q error=%v", d.BackstageBaseURL, d.RouteHost, d.IngressHost, err)
+			}
+		})
+	}
+}
+
+func TestFromBackstageOriginRequiresUI(t *testing.T) {
+	cr := &apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+		Spec:       apmev1alpha1.ApmeSpec{Backstage: &apmev1alpha1.BackstageSpec{BaseURL: "https://apme.example.com"}},
+	}
+	if d := From(cr); d.BackstageBaseURL != "https://apme.example.com" {
+		t.Fatalf("baseURL=%q", d.BackstageBaseURL)
+	}
+	off := false
+	cr.Spec.Components.UI = &off
+	if d := From(cr); d.BackstageBaseURL != "" {
+		t.Fatalf("headless baseURL=%q", d.BackstageBaseURL)
 	}
 }
 
