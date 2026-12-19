@@ -60,11 +60,11 @@ func UIRoute(d resolve.Desired) *unstructured.Unstructured {
 	return routeUnstructured(d.Name+"-ui", componentUI, d.RouteHost, d.Name+"-ui", "", d)
 }
 
-// APIRoute is Gateway. Path /api when UI is on so both share one host.
+// APIRoute exposes the Gateway on the API prefix when the UI shares its host.
 func APIRoute(d resolve.Desired) *unstructured.Unstructured {
 	path := ""
 	if d.UI {
-		path = "/api"
+		path = d.GatewayPath()
 	}
 	return routeUnstructured(d.Name+"-api", componentGateway, d.RouteHost, d.Name+"-gateway", path, d)
 }

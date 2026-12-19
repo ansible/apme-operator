@@ -71,6 +71,40 @@ func (r *ApmeReconciler) ensureRoutes(ctx context.Context, cr *apmev1alpha1.Apme
 	return nil
 }
 
+func (r *ApmeReconciler) exposureRoutesAdmitted(ctx context.Context, d resolve.Desired) bool {
+	desiredRoutes := []*unstructured.Unstructured{manifests.APIRoute(d)}
+	if d.UI {
+		desiredRoutes = append([]*unstructured.Unstructured{manifests.UIRoute(d)}, desiredRoutes...)
+	}
+	for _, desired := range desiredRoutes {
+		route := newRoute()
+		if err := r.Get(ctx, client.ObjectKeyFromObject(desired), route); err != nil || routeNeedsRecreate(route, desired) {
+			return false
+		}
+		if !routeAdmitted(route, d.RouteHost) {
+			return false
+		}
+	}
+	return true
+}
+
+func routeAdmitted(route *unstructured.Unstructured, host string) bool {
+	ingresses, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+	for _, value := range ingresses {
+		ingress, ok := value.(map[string]interface{})
+		if !ok || ingress["host"] != host {
+			continue
+		}
+		conditions, _, _ := unstructured.NestedSlice(ingress, "conditions")
+		for _, value := range conditions {
+			if condition, ok := value.(map[string]interface{}); ok && condition["type"] == "Admitted" && condition["status"] == "True" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func wrapRouteApplyErr(err error, customHost string) error {
 	if err == nil {
 		return nil

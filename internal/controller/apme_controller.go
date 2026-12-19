@@ -71,6 +71,30 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 
 	d := resolve.From(cr)
+	if d.UI && d.UIBaseURL == "" {
+		return r.fail(ctx, cr, d, fmt.Errorf("spec.exposure.uiBaseURL is required when components.ui is enabled; set the browser-facing origin, or disable the UI with components.ui: false"))
+	}
+	if !d.UI && d.APIBaseURL == "" && (d.RouteEnabled || d.IngressEnabled) {
+		return r.fail(ctx, cr, d, fmt.Errorf("spec.exposure.apiBaseURL is required when components.ui is false and Route or Ingress exposure is enabled"))
+	}
+	if err := d.ResolveExposure(); err != nil {
+		d.UIBaseURL = ""
+		d.APIBaseURL = ""
+		return r.fail(ctx, cr, d, err)
+	}
+	origin := d.ExposureBaseURL()
+	if d.RouteEnabled && r.hasRouteAPI() &&
+		(d.RouteHost == "" || !strings.HasPrefix(origin, "https://")) {
+		field := "spec.exposure.uiBaseURL"
+		label := "a UI Route"
+		if !d.UI {
+			field = "spec.exposure.apiBaseURL"
+			label = "an API Route"
+		}
+		d.UIBaseURL = ""
+		d.APIBaseURL = ""
+		return r.fail(ctx, cr, d, fmt.Errorf("%s requires an HTTPS %s and a DNS hostname for the Route", label, field))
+	}
 	if err := resolve.ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
 		return r.fail(ctx, cr, d, err)
 	}
@@ -162,6 +186,12 @@ func (r *ApmeReconciler) ensureAbbenay(ctx context.Context, cr *apmev1alpha1.Apm
 }
 
 func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
+	// Remove disabled exposure before rolling the UI.
+	if !d.IngressEnabled {
+		if err := r.deleteOwnedIngress(ctx, cr, d); err != nil {
+			return err
+		}
+	}
 	proxyToken := &corev1.Secret{}
 	if err := r.Get(ctx, types.NamespacedName{Name: d.ProxyAdminTokenName, Namespace: d.Namespace}, proxyToken); err != nil {
 		return err
@@ -202,6 +232,23 @@ func (r *ApmeReconciler) applyWorkload(ctx context.Context, cr *apmev1alpha1.Apm
 		}
 	}
 	return r.ensureRoutes(ctx, cr, d)
+}
+
+func (r *ApmeReconciler) deleteOwnedIngress(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
+	ingress := &networkingv1.Ingress{}
+	if err := r.Get(ctx, types.NamespacedName{Name: d.Name, Namespace: d.Namespace}, ingress); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(ingress, cr) {
+		return nil
+	}
+	if err := r.Delete(ctx, ingress); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(ingress), ingress); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	return fmt.Errorf("waiting for the disabled Ingress %q to be deleted before starting the UI", ingress.Name)
 }
 
 func (r *ApmeReconciler) fail(ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired, err error) (ctrl.Result, error) {
@@ -383,6 +430,12 @@ func (r *ApmeReconciler) patchStatus(ctx context.Context, cr *apmev1alpha1.Apme,
 	}
 
 	depReady, depMsg, imagePull := r.deploymentReady(ctx, d)
+	if d.ExposureBaseURL() != "" && d.RouteEnabled && r.hasRouteAPI() && !r.exposureRoutesAdmitted(ctx, d) {
+		st.URL = ""
+		if depReady {
+			depReady, depMsg = false, "waiting for the UI and Gateway Routes to be admitted"
+		}
+	}
 
 	if leftoverPG {
 		set(condDegraded, metav1.ConditionTrue, "LeftoverManagedPostgres",
@@ -442,7 +495,7 @@ func (r *ApmeReconciler) deploymentReady(ctx context.Context, d resolve.Desired)
 	if err != nil {
 		return false, "deployment not found", false
 	}
-	if dep.Status.ReadyReplicas >= 1 {
+	if dep.Status.ObservedGeneration == dep.Generation && dep.Status.UpdatedReplicas >= 1 && dep.Status.ReadyReplicas >= 1 {
 		return true, "deployment ready", false
 	}
 	if msg := r.imagePullMessage(ctx, dep); msg != "" {
@@ -521,12 +574,20 @@ func (r *ApmeReconciler) publicURL(ctx context.Context, d resolve.Desired) strin
 				}
 			}
 			if host != "" {
+				if origin := d.ExposureBaseURL(); origin != "" {
+					return origin
+				}
 				return "https://" + host
 			}
 		}
 	}
-	if d.IngressEnabled && d.IngressHost != "" {
-		return "https://" + d.IngressHost
+	if d.IngressEnabled {
+		if origin := d.ExposureBaseURL(); origin != "" {
+			return origin
+		}
+		if d.IngressHost != "" {
+			return "https://" + d.IngressHost
+		}
 	}
 	return ""
 }

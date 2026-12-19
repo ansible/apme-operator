@@ -6,7 +6,7 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: apme
 spec:
-  version: "2026.12.1"
+  version: "2026.12.2"
   replicas: 1
   # Third-party Plugin sidecars (org-supplied images). Omitted/empty = none.
   # Engine discovers each via APME_PLUGIN_<NAME>_ADDRESS (ADR-042).
@@ -17,5 +17,7 @@ spec:
       # configMapRef:
       #   name: orgpolicy-data  # mounted read-only at /etc/apme-plugin
   exposure:
+    # Browser origin of the RHDH Local UI; also selects the Route hostname.
+    uiBaseURL: https://apme.apps.example.com
     route:
       enabled: true

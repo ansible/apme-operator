@@ -6,7 +6,7 @@ Install and configure APME with the `Apme` custom resource.
 
 - A Kubernetes cluster with `kubectl` (or OpenShift with `oc`)
 - The APME Operator deployed in the cluster (see [Install the operator](#install-the-operator) or the [development guide](development.md#build-and-deploy))
-- For OpenShift Routes: a project/namespace; a custom hostname is optional
+- For OpenShift Routes: a project/namespace, plus an HTTPS origin with a DNS hostname in `exposure.uiBaseURL` (or `exposure.apiBaseURL` when headless)
 - For external Postgres: a Secret with a `postgresql+asyncpg://` URL
 
 ## Install the operator
@@ -37,12 +37,13 @@ kind: Apme
 metadata:
   name: apme
 spec:
-  version: "2026.12.1"
+  version: "2026.12.2"
   replicas: 1                 # max 1 in v1
   exposure:
+    # Browser-facing origin for the RHDH Local UI and the derived Route host.
+    uiBaseURL: https://apme.apps.example.com
     route:
       enabled: true
-      # host: apme.apps.example.com   # optional; omit to use OpenShift default host
   # database.connectionSecretRef unset => operator creates Postgres
   abbenay:
     enabled: false
@@ -73,16 +74,18 @@ Samples in-repo:
 
 | Field | Default / notes |
 |-------|-----------------|
-| `version` | APME **calendar** image tag (default `2026.12.1`), not a git SHA and not the operator release tag |
+| `version` | APME **calendar** image tag (default `2026.12.2`), not a git SHA and not the operator release tag |
 | `image.registry` | `quay.io/ansible`; images are `{registry}/apme-{name}:{version}` |
 | `replicas` | `1` (maximum 1 in v1) |
 | `components.*` | Optional toggles (`gitleaks`, `collectionHealth`, `depAudit`, `ui`); omitted booleans default **true** |
+| `exposure.uiBaseURL` | Browser-facing origin of the RHDH Local UI. **Required** whenever `components.ui` is enabled (the default). Drives Backstage URLs/CORS and the managed exposure hostname |
+| `exposure.apiBaseURL` | Browser-facing origin of the Gateway API in headless mode (`components.ui: false`). **Required** when headless Route or Ingress exposure is enabled; ignored when UI is on |
 | `plugins` | Optional third-party Plugin sidecars; omitted/empty = none (see below) |
 | `database` | Managed Postgres unless `connectionSecretRef.name` is set |
 | `storage` | PVC sizes for sessions and Galaxy proxy cache |
 | `galaxyProxy.tls` | Default collection-download verification and optional Hub CA ConfigMap |
-| `exposure.route` | Enabled by default on OpenShift; `host` optional (OpenShift default when empty) |
-| `exposure.ingress` | Optional vanilla Kubernetes Ingress |
+| `exposure.route` | **Opt-in** (`enabled: false` by default); needs an HTTPS `uiBaseURL` (or `apiBaseURL` when headless) with a DNS hostname. The Route host is derived from that origin |
+| `exposure.ingress` | Optional vanilla Kubernetes Ingress. The Ingress host is derived from the active origin; an IP origin produces a hostless Ingress |
 | `abbenay` | AI sidecar; **off** by default |
 | `resources` | Optional floor overrides applied to every APME container |
 | `networkPolicy` | Enabled by default |
@@ -95,12 +98,67 @@ The operator pulls one shared tag for all APME containers:
 
 `{spec.image.registry}/apme-{component}:{spec.version}`
 
-Examples with defaults: `quay.io/ansible/apme-engine:2026.12.1`, `…/apme-ui:2026.12.1`, `…/apme-gateway:2026.12.1`.
+Examples with defaults: `quay.io/ansible/apme-engine:2026.12.2`, `…/apme-ui:2026.12.2`, `…/apme-gateway:2026.12.2`.
 
 - Tags are **APME calendar releases** published on Quay under `quay.io/ansible/apme-*`.
 - They are **not** operator git tags (`v0.1.0`) and **not** Helm chart SHA digests unless that digest is also tagged on the Quay `apme-*` repositories.
 - Set `spec.version` to a tag that exists on Quay for your registry; use `spec.image.pullSecrets` / a mirror registry when pulling privately.
 - If a tag is missing, pods show `ImagePullBackOff` and the `Apme` status surfaces an `ImagePullError` / waiting message with the resolved image name.
+
+### UI (RHDH Local Backstage)
+
+The UI is the RHDH Local Backstage host, deployed as the `ui` container from
+`{registry}/apme-ui:{version}` — the same shared tag as every other APME
+container. `spec.version` must select an APME release whose `apme-ui` image is
+the Backstage host (the legacy nginx SPA builds are not supported by this
+operator).
+
+`spec.exposure.uiBaseURL` sets the browser origin and is required whenever the
+UI is enabled (the default); the reconcile fails with a clear message until it
+is set.
+
+```yaml
+spec:
+  exposure:
+    uiBaseURL: https://apme.apps.example.com
+    route:
+      enabled: true
+```
+
+Routes and Ingress derive their host from the active origin's DNS hostname.
+An enabled OpenShift Route requires a DNS hostname and an **HTTPS** origin, so
+Routes are opt-in (`exposure.route.enabled: true`); creating a managed Route
+with that host needs `routes/custom-host` RBAC on the operator ServiceAccount
+(included in the bundled ClusterRole). For an IP origin, use a hostless
+Ingress or an external proxy. When a proxy terminates the browser origin,
+forward the original Host matching that origin; separate Route/Ingress host
+overrides are not supported.
+
+The UI serves its own auth and plugin endpoints and proxies `/api/v1` to the
+Gateway over pod-local HTTP; the Gateway keeps the versioned API on
+`/api/v1` beside the UI. This is the personal RHDH profile with guest sign-in
+and shared APME access: anyone who can reach the origin can use the instance.
+Use it on a trusted cluster or behind access controls. To use port forwarding
+without a managed external endpoint, leave Routes and Ingress disabled and use
+`http://localhost:8081` when forwarding the UI service to that port. The UI
+service is always reachable within the cluster.
+
+### Headless API-only deployment
+
+Set `components.ui: false` to omit the UI container and UI Routes/Ingress. The
+Gateway API is served at `/` instead of `/api/v1`. When headless Route or
+Ingress exposure is enabled, set `spec.exposure.apiBaseURL`; the managed host
+is derived from its hostname.
+
+```yaml
+spec:
+  components:
+    ui: false
+  exposure:
+    apiBaseURL: https://api.apme.apps.example.com
+    route:
+      enabled: true
+```
 
 ### Third-party plugins (`spec.plugins`)
 
@@ -251,9 +309,9 @@ Switching from managed to external **does not delete** the leftover StatefulSet/
 
 ## Exposure
 
-- **Route (OpenShift):** `spec.exposure.route.enabled` defaults true. Leave `host` empty for the OpenShift default hostname, or set a custom host. Custom hosts require the operator ServiceAccount to have `create` on `route.openshift.io/routes/custom-host` (included in the bundled ClusterRole). If that permission is missing, status sets `Degraded=True` with reason `RoutePermissionDenied`.
-- Disabling Routes (`enabled: false`) or turning off `components.ui` deletes only Routes owned by the `Apme` CR. Changing `host` recreates owned Routes so the new host converges without manual deletion.
-- **Ingress:** set `spec.exposure.ingress.enabled: true` plus `host` / `className` / annotations / TLS as needed.
+- **Route (OpenShift):** opt-in — `spec.exposure.route.enabled` defaults false because the UI/API browser origin is explicit. When enabled, the Route host is derived from `exposure.uiBaseURL` (or `exposure.apiBaseURL` when headless) and requires an HTTPS origin with a DNS hostname. Setting that host requires the operator ServiceAccount to have `create` on `route.openshift.io/routes/custom-host` (included in the bundled ClusterRole). If that permission is missing, status sets `Degraded=True` with reason `RoutePermissionDenied`.
+- Disabling Routes (`enabled: false`) or turning off `components.ui` deletes only Routes owned by the `Apme` CR; a disabled Ingress is deleted the same way. Changing the active origin hostname recreates owned Routes so the new host converges without manual deletion.
+- **Ingress:** set `spec.exposure.ingress.enabled: true` plus `className` / annotations / TLS as needed. The Ingress host follows the active origin hostname; an IP origin produces a hostless Ingress.
 
 Status surfaces a public URL when ready:
 

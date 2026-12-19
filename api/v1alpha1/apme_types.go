@@ -24,11 +24,11 @@ import (
 
 const (
 	// DefaultVersion is the APME image tag shipped with this operator.
-	DefaultVersion = "2026.12.1"
+	DefaultVersion = "2026.12.2"
 	// DefaultRegistry is the default pull registry for APME images.
 	DefaultRegistry = "quay.io/ansible"
 	// DefaultAbbenayImage is the Abbenay sidecar image when AI is enabled.
-	DefaultAbbenayImage = "ghcr.io/redhat-developer/abbenay:v2026.8.7"
+	DefaultAbbenayImage = "ghcr.io/redhat-developer/abbenay:v2026.9.0"
 	// DefaultPostgresImage is an OpenShift-friendly arbitrary-UID Postgres.
 	DefaultPostgresImage = "quay.io/sclorg/postgresql-16-c9s:latest"
 	// FieldManager is the SSA field manager for owned objects.
@@ -54,7 +54,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.plugins) || self.plugins.map(p, p.name).size() == self.plugins.map(p, p.name).distinct().size()", message="plugins[].name must be unique"
 // +kubebuilder:validation:XValidation:rule="!has(self.plugins) || self.plugins.filter(p, has(p.port) && p.port != 0).map(p, p.port).size() == self.plugins.filter(p, has(p.port) && p.port != 0).map(p, p.port).distinct().size()", message="plugins[].port must be unique when set"
 type ApmeSpec struct {
-	// Version is the APME image tag (without a leading v). Defaults to 2026.12.1.
+	// Version is the APME image tag (without a leading v). Defaults to 2026.12.2.
 	// +optional
 	Version string `json:"version,omitempty"`
 
@@ -133,6 +133,8 @@ type ComponentsSpec struct {
 	CollectionHealth *bool `json:"collectionHealth,omitempty"`
 	// +optional
 	DepAudit *bool `json:"depAudit,omitempty"`
+	// UI toggles the RHDH Local Backstage UI container. Defaults true;
+	// requires spec.exposure.uiBaseURL when enabled.
 	// +optional
 	UI *bool `json:"ui,omitempty"`
 }
@@ -229,21 +231,36 @@ type PVCSpec struct {
 
 // ExposureSpec is Route (OCP) and Ingress (vanilla k8s).
 type ExposureSpec struct {
+	// UIBaseURL is the browser-facing origin of the RHDH Local UI, with a
+	// scheme and optional port. Set it without a path or trailing slash.
+	// Required when components.ui is enabled (the default). The managed
+	// Route/Ingress host is derived from its hostname.
+	// +kubebuilder:validation:Pattern=`^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`
+	// +optional
+	UIBaseURL string `json:"uiBaseURL,omitempty"`
+	// APIBaseURL is the browser-facing origin for the Gateway API when
+	// components.ui is disabled (headless). Required when headless Route or
+	// Ingress exposure is enabled. Ignored when components.ui is enabled.
+	// Set it without a path or trailing slash; the managed Route/Ingress host
+	// is derived from its hostname.
+	// +kubebuilder:validation:Pattern=`^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`
+	// +optional
+	APIBaseURL string `json:"apiBaseURL,omitempty"`
 	// +optional
 	Route RouteSpec `json:"route,omitempty"`
 	// +optional
 	Ingress IngressSpec `json:"ingress,omitempty"`
 }
 
-// RouteSpec is the OpenShift Route. Enabled defaults true.
+// RouteSpec is the OpenShift Route. Enabled defaults false: Routes are
+// created only on explicit opt-in because the UI/API origin is explicit.
 type RouteSpec struct {
-	// Enabled defaults true. Use a pointer so false is distinguishable.
+	// Enabled defaults false. When true the operator creates <name>-ui and
+	// <name>-api Routes. With the UI enabled this requires an HTTPS
+	// spec.exposure.uiBaseURL with a DNS hostname; headless requires an HTTPS
+	// spec.exposure.apiBaseURL with a DNS hostname.
 	// +optional
-	Enabled *bool `json:"enabled,omitempty"`
-	// Host is an optional custom Route hostname. When empty, OpenShift assigns
-	// a default host (requires routes/custom-host only when Host is set).
-	// +optional
-	Host string `json:"host,omitempty"`
+	Enabled bool `json:"enabled,omitempty"`
 	// +optional
 	TLS RouteTLSSpec `json:"tls,omitempty"`
 }
@@ -258,14 +275,14 @@ type RouteTLSSpec struct {
 	InsecureEdgeTerminationPolicy string `json:"insecureEdgeTerminationPolicy,omitempty"`
 }
 
-// IngressSpec is optional vanilla Kubernetes Ingress.
+// IngressSpec is optional vanilla Kubernetes Ingress. The managed host is
+// derived from spec.exposure.uiBaseURL (UI) or spec.exposure.apiBaseURL
+// (headless); an IP origin produces a hostless Ingress.
 type IngressSpec struct {
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 	// +optional
 	ClassName string `json:"className,omitempty"`
-	// +optional
-	Host string `json:"host,omitempty"`
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
 	// +optional
