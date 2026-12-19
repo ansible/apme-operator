@@ -125,6 +125,7 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 		}
 	}
 
+	automount := false
 	return &appsv1.Deployment{
 		TypeMeta:   typeMeta("Deployment", "apps/v1"),
 		ObjectMeta: meta(d.Name, d.Namespace, componentEngine, d),
@@ -135,12 +136,13 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: ann},
 				Spec: corev1.PodSpec{
-					ServiceAccountName: d.Name,
-					SecurityContext:    &corev1.PodSecurityContext{},
-					ImagePullSecrets:   d.PullSecrets,
-					InitContainers:     inits,
-					Containers:         cs,
-					Volumes:            vols,
+					ServiceAccountName:           d.Name,
+					AutomountServiceAccountToken: &automount,
+					SecurityContext:              containers.RestrictedPodSecurityContext(),
+					ImagePullSecrets:             d.PullSecrets,
+					InitContainers:               inits,
+					Containers:                   cs,
+					Volumes:                      vols,
 				},
 			},
 		},
