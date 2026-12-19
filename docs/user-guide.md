@@ -326,6 +326,9 @@ The Secret must be `kubernetes.io/tls` (or opaque) with:
 
 Server certificates must include SANs for the managed Service DNS names, for example `apme-postgres`, `apme-postgres.<namespace>`, `apme-postgres.<namespace>.svc`, and `apme-postgres.<namespace>.svc.cluster.local`.
 
+Switching `secretName` to a different Secret deletes the operator-owned generated
+`{name}-postgres-tls` Secret. A user-provided Secret is never deleted.
+
 ### External
 
 Point at an existing Secret:
@@ -340,7 +343,11 @@ spec:
 
 The Secret value must be a `postgresql+asyncpg://` URL (same contract as [APME #543](https://github.com/ansible/apme/pull/543)).
 
-Switching from managed to external **does not delete** the leftover StatefulSet/PVC. Delete those objects yourself if you no longer need them.
+Switching from managed to external **does not delete** leftover managed Postgres
+objects (StatefulSet, Service, credentials/TLS Secrets, SSL ConfigMap,
+NetworkPolicy, or PVC). The operator keeps `Degraded=True` with reason
+`LeftoverManagedPostgres` while any operator-owned managed Postgres object
+remains; delete those objects yourself if you no longer need them.
 
 ## Exposure
 
@@ -355,6 +362,20 @@ kubectl get apme apme -n apme -o jsonpath='{.status.url}{"\n"}'
 ```
 
 Conditions include `Ready`, `Progressing`, `Degraded`, and `DatabaseReady`. Columns: `kubectl get apme`.
+
+## Cleanup when disabling components
+
+- Setting `components.ui: false` deletes the operator-owned `{name}-ui` Service
+  and UI Route (when the Route API is present). Same-named objects not controlled
+  by the `Apme` CR are left alone.
+- Setting `abbenay.enabled: false` deletes the operator-owned generated
+  `{name}-abbenay` token Secret and default `{name}-abbenay-config` ConfigMap.
+  The Abbenay config PVC (`{name}-abbenay-config`) is retained to preserve data;
+  delete it manually if you no longer need it. User-provided token Secrets and
+  config ConfigMaps are never deleted.
+- Setting `networkPolicy.enabled: false` deletes the operator-owned
+  `{name}-engine` and `{name}-postgres` NetworkPolicies. Same-named policies not
+  controlled by the `Apme` CR are left alone.
 
 ## Uninstall
 
