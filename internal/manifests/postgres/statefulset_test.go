@@ -132,7 +132,7 @@ func TestStatefulSetUsesConfiguredPullPolicy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			d := resolve.From(tt.cr)
-			sts := StatefulSet(d)
+			sts := StatefulSet(d, "")
 			if got := sts.Spec.Template.Spec.InitContainers[0].ImagePullPolicy; got != tt.want {
 				t.Errorf("init container ImagePullPolicy = %q, want %q", got, tt.want)
 			}
@@ -151,7 +151,7 @@ func TestStatefulSetDerivedNamesStayWithinLimits(t *testing.T) {
 		t.Fatalf("ValidateName(43 chars) = %v, want nil", err)
 	}
 	d := resolve.From(cr)
-	sts := StatefulSet(d)
+	sts := StatefulSet(d, "")
 	pvcName := sts.Spec.VolumeClaimTemplates[0].Name + "-" + sts.Name + "-0"
 	derived := map[string]string{
 		"StatefulSet name": sts.Name,
