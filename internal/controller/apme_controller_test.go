@@ -490,11 +490,12 @@ var _ = Describe("Apme Controller", func() {
 		Expect(volFound).To(BeTrue())
 
 		// Second reconcile is a no-op (SSA / no drift).
-		sum := dep.Annotations["apme.ansible.com/config-checksum"]
+		sum := dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
+		Expect(sum).NotTo(BeEmpty())
 		reconcileN(ctx, r, nn, 1)
 		dep2 := &appsv1.Deployment{}
 		Expect(k8sClient.Get(ctx, nn, dep2)).To(Succeed())
-		Expect(dep2.Annotations["apme.ansible.com/config-checksum"]).To(Equal(sum))
+		Expect(dep2.Spec.Template.Annotations["apme.ansible.com/config-checksum"]).To(Equal(sum))
 		Expect(hasContainer(dep2, "plugin-orgpolicy")).To(BeTrue())
 
 		// Removing plugins garbage-collects sidecars on the next roll.
@@ -536,5 +537,40 @@ var _ = Describe("Apme Controller", func() {
 		got := &apmev1alpha1.Apme{}
 		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
 		Expect(got.Status.Database).To(Equal(apmev1alpha1.DatabaseExternal))
+	})
+
+	It("reconciles fresh Secrets through the uncached reader when the cache lags", func() {
+		nn := types.NamespacedName{Name: "apme-cache-lag", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: apmev1alpha1.ApmeSpec{
+				Abbenay:  apmev1alpha1.AbbenaySpec{Enabled: true},
+				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-cache-lag.example.com"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		lag := newLaggingClient(k8sClient)
+		r := &ApmeReconciler{Client: lag, APIReader: k8sClient, Scheme: k8sClient.Scheme()}
+		reconcileN(ctx, r, nn, 2)
+
+		proxyToken := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-proxy-admin", Namespace: nn.Namespace}, proxyToken)).To(Succeed())
+		Expect(proxyToken.Data["token"]).NotTo(BeEmpty())
+		abbenayToken := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-abbenay", Namespace: nn.Namespace}, abbenayToken)).To(Succeed())
+		dbSecret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, dbSecret)).To(Succeed())
+		tlsSecret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres-tls", Namespace: nn.Namespace}, tlsSecret)).To(Succeed())
+
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Annotations).To(HaveKey("apme.ansible.com/config-checksum"))
+
+		got := &apmev1alpha1.Apme{}
+		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
+		for _, c := range got.Status.Conditions {
+			Expect(c.Reason).NotTo(Equal("ReconcileError"))
+		}
 	})
 })

@@ -78,7 +78,7 @@ func (r *ApmeReconciler) exposureRoutesAdmitted(ctx context.Context, d resolve.D
 	}
 	for _, desired := range desiredRoutes {
 		route := newRoute()
-		if err := r.Get(ctx, client.ObjectKeyFromObject(desired), route); err != nil || routeNeedsRecreate(route, desired) {
+		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(desired), route); err != nil || routeNeedsRecreate(route, desired) {
 			return false
 		}
 		if !routeAdmitted(route, d.RouteHost) {
@@ -121,7 +121,7 @@ func wrapRouteApplyErr(err error, customHost string) error {
 
 func (r *ApmeReconciler) applyOrRecreateRoute(ctx context.Context, owner *apmev1alpha1.Apme, desired *unstructured.Unstructured) error {
 	existing := newRoute()
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
+	err := r.reader().Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if err == nil {
 		if !existing.GetDeletionTimestamp().IsZero() {
 			// Wait for GC before recreating.
@@ -171,7 +171,7 @@ func routeNeedsRecreate(existing, desired *unstructured.Unstructured) bool {
 
 func (r *ApmeReconciler) deleteOwnedRoute(ctx context.Context, owner *apmev1alpha1.Apme, name, namespace string) error {
 	rt := newRoute()
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, rt)
+	err := r.reader().Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, rt)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
