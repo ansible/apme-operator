@@ -61,6 +61,9 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 		pvcVol("sessions", d.Name+"-sessions"),
 		pvcVol("proxy-cache", d.Name+"-proxy-cache"),
 	}
+	if d.GitFetchClaimName != "" {
+		vols = append(vols, pvcVol(containers.GitFetchVolumeName, d.GitFetchClaimName))
+	}
 	if d.GalaxyCAConfigMap != "" {
 		vols = append(vols,
 			corev1.Volume{Name: "galaxy-ca", VolumeSource: corev1.VolumeSource{

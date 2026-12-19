@@ -460,8 +460,16 @@ spec:
                     type: object
                 type: object
               storage:
-                description: Storage sizes for sessions and Galaxy proxy cache PVCs.
+                description: Storage configures PVCs for sessions, Galaxy proxy cache,
+                  and Gateway Git fetches.
                 properties:
+                  gitFetchClaimName:
+                    description: |-
+                      GitFetchClaimName references an existing PVC in the Apme namespace for Gateway Git fetches.
+                      It must expose a dedicated, writable tmpfs with kernel limits of at most 512 MiB and 65536 inodes.
+                    maxLength: 253
+                    pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
+                    type: string
                   proxyCache:
                     description: PVCSpec is size + optional storage class.
                     properties:

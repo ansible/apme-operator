@@ -8,6 +8,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -130,6 +131,86 @@ var _ = Describe("Apme Controller", func() {
 		dep := &appsv1.Deployment{}
 		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
 		Expect(hasContainer(dep, "ui")).To(BeFalse())
+	})
+	It("mounts an optional Git fetch claim only in the Gateway", func() {
+		const gatewayName = "gateway"
+		const volumeName = "git-fetch"
+		const mountPath = "/run/apme-git"
+		const claimName = "git-fetch.scratch"
+		const envName = "APME_GIT_FETCH_ROOT"
+		nn := types.NamespacedName{Name: "apme-git-fetch", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace}}
+		cr.Spec.Exposure.UIBaseURL = "http://apme-git-fetch.example.com"
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 2)
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		initialGeneration := dep.Generation
+
+		By("preserving the current Deployment when the configured claim is missing")
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		cr.Spec.Storage.GitFetchClaimName = claimName
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(requeueStatus))
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		Expect(cr.Status.Conditions).To(ContainElement(HaveField("Message", ContainSubstring("spec.storage.gitFetchClaimName"))))
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(dep.Generation).To(Equal(initialGeneration))
+
+		By("preserving the current Deployment if the claim lost its volume")
+		claim := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: claimName, Namespace: nn.Namespace},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("64Mi")},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, claim)
+		claim.Status.Phase = corev1.ClaimLost
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(dep.Generation).To(Equal(initialGeneration))
+
+		By("accepting a filesystem claim before it binds")
+		claim.Status.Phase = corev1.ClaimPending
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		pod := dep.Spec.Template.Spec
+		Expect(pod.Volumes).To(ContainElement(corev1.Volume{
+			Name: volumeName,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claimName},
+			},
+		}))
+		Expect(gatewayEnv(dep)).To(ContainElement(corev1.EnvVar{Name: envName, Value: mountPath}))
+		Expect(containerByName(dep, gatewayName).VolumeMounts).To(ContainElement(corev1.VolumeMount{
+			Name: volumeName, MountPath: mountPath,
+		}))
+		for _, c := range append(pod.InitContainers, pod.Containers...) {
+			if c.Name != gatewayName {
+				Expect(c.VolumeMounts).NotTo(ContainElement(HaveField("Name", volumeName)), c.Name)
+				Expect(c.Env).NotTo(ContainElement(HaveField("Name", envName)), c.Name)
+			}
+		}
+		By("removing Git fetch storage when the claim reference is cleared")
+		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
+		cr.Spec.Storage.GitFetchClaimName = ""
+		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Spec.Volumes).NotTo(ContainElement(HaveField("Name", volumeName)))
+		Expect(containerByName(dep, gatewayName).VolumeMounts).NotTo(ContainElement(HaveField("Name", volumeName)))
+		Expect(gatewayEnv(dep)).NotTo(ContainElement(HaveField("Name", envName)))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+		Expect(claim.OwnerReferences).To(BeEmpty())
 	})
 	It("rolls the proxy when Hub CA content changes and rejects invalid bundles", func() {
 		nn := types.NamespacedName{Name: "apme-hub-ca", Namespace: "default"}

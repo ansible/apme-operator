@@ -293,6 +293,9 @@ cat /hub-ca/ca-bundle.crt >> "$BUNDLE"
 	}
 }
 
+// GitFetchVolumeName identifies the Gateway's bounded temporary Git storage.
+const GitFetchVolumeName = "git-fetch"
+
 // Gateway is REST + reporting gRPC. Always Postgres via APME_DATABASE_URL.
 func Gateway(d resolve.Desired) corev1.Container {
 	e := env(
@@ -310,6 +313,11 @@ func Gateway(d resolve.Desired) corev1.Container {
 		e = append(e, corev1.EnvVar{Name: "DEP_AUDIT_GRPC_ADDRESS", Value: "127.0.0.1:50059"})
 	}
 	var mounts []corev1.VolumeMount
+	if d.GitFetchClaimName != "" {
+		const gitFetchRoot = "/run/apme-git"
+		e = append(e, corev1.EnvVar{Name: "APME_GIT_FETCH_ROOT", Value: gitFetchRoot})
+		mounts = append(mounts, corev1.VolumeMount{Name: GitFetchVolumeName, MountPath: gitFetchRoot})
+	}
 	if d.GeneratePostgres {
 		// Managed Postgres: trust the operator/user CA while keeping system CAs via init-built bundle.
 		// SSL_CERT_FILE covers outbound HTTPS; PGSSLROOTCERT is what asyncpg/libpq use for

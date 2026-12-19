@@ -29,3 +29,6 @@ spec:
       enabled: true
   abbenay:
     enabled: false
+  # Optional existing PVC backed by a dedicated, quota-limited writable tmpfs.
+  # storage:
+  #   gitFetchClaimName: apme-git-fetch
