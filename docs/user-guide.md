@@ -6,7 +6,7 @@ Install and configure APME with the `Apme` custom resource.
 
 - A Kubernetes cluster with `kubectl` (or OpenShift with `oc`)
 - The APME Operator deployed in the cluster (see [Install the operator](#install-the-operator) or the [development guide](development.md#build-and-deploy))
-- For OpenShift Routes: a project/namespace; a custom hostname is optional
+- For OpenShift Routes: a project/namespace, plus an HTTPS origin with a DNS hostname in `exposure.uiBaseURL` (or `exposure.apiBaseURL` when headless)
 - For external Postgres: a Secret with a `postgresql+asyncpg://` URL
 
 ## Install the operator
