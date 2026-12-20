@@ -180,6 +180,109 @@ jobs:
           IMG: ${{ env.GHCR_REGISTRY }}/${{ github.repository }}:${{ steps.tag.outputs.version }}
         run: make build-installer IMG="${IMG}"
 
+      - name: Generate and validate OLM bundle
+        env:
+          IMG: ${{ env.GHCR_REGISTRY }}/${{ github.repository }}:${{ steps.tag.outputs.version }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          make bundle IMG="${IMG}" VERSION="${VERSION}"
+          tar -czf dist/bundle.tar.gz bundle
+
+      - name: OLM image names
+        id: olm
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+          QUAY_ENABLED: ${{ steps.quay.outputs.enabled }}
+          QUAY_NS: ${{ steps.quay.outputs.ns }}
+        run: |
+          set -euo pipefail
+          BUNDLE_GHCR="${GHCR_REGISTRY}/${GITHUB_REPOSITORY}-bundle:v${VERSION}"
+          CATALOG_GHCR="${GHCR_REGISTRY}/${GITHUB_REPOSITORY}-catalog:v${VERSION}"
+          BUNDLE_TAGS="${BUNDLE_GHCR}"
+          BUNDLE_LATEST=""
+          CATALOG_LATEST=""
+          BUNDLE_QUAY=""
+          CATALOG_QUAY=""
+          CATALOG_QUAY_LATEST=""
+          if [[ "${PRERELEASE}" == "false" ]]; then
+            BUNDLE_LATEST="${GHCR_REGISTRY}/${GITHUB_REPOSITORY}-bundle:latest"
+            CATALOG_LATEST="${GHCR_REGISTRY}/${GITHUB_REPOSITORY}-catalog:latest"
+            BUNDLE_TAGS="${BUNDLE_TAGS},${BUNDLE_LATEST}"
+          fi
+          if [[ "${QUAY_ENABLED}" == "true" ]]; then
+            BUNDLE_QUAY="${QUAY_REGISTRY}/${QUAY_NS}/apme-operator-bundle:v${VERSION}"
+            CATALOG_QUAY="${QUAY_REGISTRY}/${QUAY_NS}/apme-operator-catalog:v${VERSION}"
+            if [[ "${PRERELEASE}" == "false" ]]; then
+              BUNDLE_QUAY="${BUNDLE_QUAY},${QUAY_REGISTRY}/${QUAY_NS}/apme-operator-bundle:latest"
+              CATALOG_QUAY_LATEST="${QUAY_REGISTRY}/${QUAY_NS}/apme-operator-catalog:latest"
+            fi
+          fi
+          {
+            echo "bundle_ghcr=${BUNDLE_GHCR}"
+            echo "bundle_tags=${BUNDLE_TAGS}"
+            echo "bundle_quay=${BUNDLE_QUAY}"
+            echo "catalog_ghcr=${CATALOG_GHCR}"
+            echo "catalog_latest=${CATALOG_LATEST}"
+            echo "catalog_quay=${CATALOG_QUAY}"
+            echo "catalog_quay_latest=${CATALOG_QUAY_LATEST}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Publish OLM bundle image
+        env:
+          BUNDLE_TAGS: ${{ steps.olm.outputs.bundle_tags }}
+          BUNDLE_QUAY: ${{ steps.olm.outputs.bundle_quay }}
+          BUNDLE_GHCR: ${{ steps.olm.outputs.bundle_ghcr }}
+        run: |
+          set -euo pipefail
+          args=()
+          IFS=',' read -ra tags <<< "${BUNDLE_TAGS}"
+          for t in "${tags[@]}"; do
+            [[ -n "${t}" ]] && args+=(-t "${t}")
+          done
+          if [[ -n "${BUNDLE_QUAY}" ]]; then
+            IFS=',' read -ra qtags <<< "${BUNDLE_QUAY}"
+            for t in "${qtags[@]}"; do
+              [[ -n "${t}" ]] && args+=(-t "${t}")
+            done
+          fi
+          docker buildx build --push --platform linux/amd64,linux/arm64             --provenance=false --sbom=false             -f bundle.Dockerfile "${args[@]}" .
+          docker buildx imagetools inspect "${BUNDLE_GHCR}" | tee /tmp/bundle-imagetools.txt
+          grep -q 'linux/amd64' /tmp/bundle-imagetools.txt
+          grep -q 'linux/arm64' /tmp/bundle-imagetools.txt
+
+      - name: Publish OLM catalog images
+        env:
+          BUNDLE_GHCR: ${{ steps.olm.outputs.bundle_ghcr }}
+          BUNDLE_QUAY: ${{ steps.olm.outputs.bundle_quay }}
+          CATALOG_GHCR: ${{ steps.olm.outputs.catalog_ghcr }}
+          CATALOG_LATEST: ${{ steps.olm.outputs.catalog_latest }}
+          CATALOG_QUAY: ${{ steps.olm.outputs.catalog_quay }}
+          CATALOG_QUAY_LATEST: ${{ steps.olm.outputs.catalog_quay_latest }}
+        run: |
+          set -euo pipefail
+          make catalog-build CATALOG_IMG="${CATALOG_GHCR}" BUNDLE_IMGS="${BUNDLE_GHCR}"
+          docker push "${CATALOG_GHCR}"
+          if [[ -n "${CATALOG_LATEST}" ]]; then
+            docker tag "${CATALOG_GHCR}" "${CATALOG_LATEST}"
+            docker push "${CATALOG_LATEST}"
+          fi
+          if [[ -n "${CATALOG_QUAY}" ]]; then
+            BUNDLE_QUAY_REF="${BUNDLE_QUAY}"
+            if [[ -z "${BUNDLE_QUAY_REF}" ]]; then
+              echo "::error::Quay catalog requested without a Quay bundle image"
+              exit 1
+            fi
+            BUNDLE_QUAY_REF="${BUNDLE_QUAY_REF%%,*}"
+            make catalog-build CATALOG_IMG="${CATALOG_QUAY}" BUNDLE_IMGS="${BUNDLE_QUAY_REF}"
+            docker push "${CATALOG_QUAY}"
+            if [[ -n "${CATALOG_QUAY_LATEST}" ]]; then
+              docker tag "${CATALOG_QUAY}" "${CATALOG_QUAY_LATEST}"
+              docker push "${CATALOG_QUAY_LATEST}"
+            fi
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
@@ -187,6 +290,8 @@ jobs:
           name: ${{ steps.tag.outputs.tag }}
           generate_release_notes: true
           prerelease: ${{ steps.tag.outputs.prerelease == 'true' }}
-          files: dist/install.yaml
+          files: |
+            dist/install.yaml
+            dist/bundle.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

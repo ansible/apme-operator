@@ -26,6 +26,11 @@ const (
 // APMEAllowedRegistriesEnv is the env var for optional image registry allowlist (comma-separated, e.g. "quay.io/ansible,registry.redhat.io").
 const APMEAllowedRegistriesEnv = "APME_ALLOWED_REGISTRIES"
 
+// APMEAllowedRouteHostSuffixesEnv is the env var for optional Route host suffix
+// allowlist (comma-separated DNS suffixes, e.g. "apps.example.com,apps.other.example").
+// Empty/unset preserves the previous behavior (any valid host allowed).
+const APMEAllowedRouteHostSuffixesEnv = "APME_ALLOWED_ROUTE_HOST_SUFFIXES"
+
 // maxCRNameLength leaves room for the longest derived names, including the
 // Postgres StatefulSet's data PVC (data-<name>-postgres-0), so pod hostnames,
 // object names, and label values stay within 63 characters.
@@ -185,6 +190,11 @@ type ResolvedPlugin struct {
 	Image         string
 	Port          int32
 	ConfigMapName string
+	// Container-level security context overrides explicitly configured for this
+	// plugin. Nil fields inherit pod-level defaults or SCC-managed values.
+	RunAsUser    *int64
+	RunAsGroup   *int64
+	RunAsNonRoot *bool
 }
 
 // Options controls platform-specific defaults.
@@ -276,11 +286,18 @@ type Desired struct {
 	RouteHost                          string
 	RouteTermination                   string
 	RouteInsecureEdgeTerminationPolicy string
-	IngressEnabled                     bool
-	IngressClassName                   string
-	IngressHost                        string
-	IngressAnnotations                 map[string]string
-	IngressTLSSecretName               string
+	// RouteTLSSecretName is the optional user-provided TLS Secret for managed Routes.
+	RouteTLSSecretName string
+	// RouteTLSCertificate/Key/CA hold loaded PEM material for the desired Route.
+	// They are populated by the reconciler from RouteTLSSecretName.
+	RouteTLSCertificate  string
+	RouteTLSKey          string
+	RouteTLSCA           string
+	IngressEnabled       bool
+	IngressClassName     string
+	IngressHost          string
+	IngressAnnotations   map[string]string
+	IngressTLSSecretName string
 
 	NetworkPolicy         bool
 	AllowPluginProbePorts bool
@@ -360,6 +377,7 @@ func FromWithOptions(cr *apmev1alpha1.Apme, opts Options) Desired {
 	}
 
 	d.RouteEnabled = cr.Spec.Exposure.Route.Enabled
+	d.RouteTLSSecretName = cr.Spec.Exposure.Route.TLS.SecretName
 	d.RouteTermination = cr.Spec.Exposure.Route.TLS.Termination
 	if d.RouteTermination == "" {
 		d.RouteTermination = "edge"
@@ -447,6 +465,11 @@ func resolvePlugins(in []apmev1alpha1.PluginSpec) []ResolvedPlugin {
 			Image:         p.Image,
 			Port:          p.Port,
 			ConfigMapName: p.ConfigMapRef.Name,
+		}
+		if p.SecurityContext != nil {
+			out[i].RunAsUser = copyInt64(p.SecurityContext.RunAsUser)
+			out[i].RunAsGroup = copyInt64(p.SecurityContext.RunAsGroup)
+			out[i].RunAsNonRoot = copyBool(p.SecurityContext.RunAsNonRoot)
 		}
 		if p.Port != 0 {
 			used[p.Port] = struct{}{}
@@ -634,6 +657,15 @@ func (d *Desired) ResolveExposure() error {
 		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
 			return fmt.Errorf("%s port must be between 1 and 65535", field)
 		}
+		if d.RouteEnabled || d.IngressEnabled {
+			defaultPort := "80"
+			if origin.Scheme == "https" {
+				defaultPort = "443"
+			}
+			if port != defaultPort {
+				return fmt.Errorf("%s uses port %s, but managed Route/Ingress exposure only serves the default %s port (%s); use the default port, or disable Route and Ingress and expose through an external proxy for a custom port", field, port, origin.Scheme, defaultPort)
+			}
+		}
 	}
 	origin.Host = strings.ToLower(origin.Host)
 	host := origin.Hostname()
@@ -652,4 +684,66 @@ func (d *Desired) ResolveExposure() error {
 		d.APIBaseURL = origin.String()
 	}
 	return nil
+}
+
+// ParseRouteHostSuffixes parses APME_ALLOWED_ROUTE_HOST_SUFFIXES (comma-separated
+// DNS suffixes). Leading dots are accepted and normalized away. An empty value
+// returns nil (no host restriction).
+func ParseRouteHostSuffixes(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		suffix := strings.ToLower(strings.TrimSpace(part))
+		suffix = strings.TrimLeft(suffix, ".")
+		if suffix == "" {
+			return nil, fmt.Errorf("%s contains an empty host suffix", APMEAllowedRouteHostSuffixesEnv)
+		}
+		if net.ParseIP(suffix) != nil {
+			return nil, fmt.Errorf("%s suffix %q must be a DNS name, not an IP address", APMEAllowedRouteHostSuffixesEnv, suffix)
+		}
+		if problems := validation.IsDNS1123Subdomain(suffix); len(problems) != 0 {
+			return nil, fmt.Errorf("%s suffix %q is not a valid DNS suffix: %s", APMEAllowedRouteHostSuffixesEnv, suffix, strings.Join(problems, "; "))
+		}
+		if _, ok := seen[suffix]; ok {
+			continue
+		}
+		seen[suffix] = struct{}{}
+		out = append(out, suffix)
+	}
+	return out, nil
+}
+
+// ValidateRouteHostSuffixes validates an already parsed suffix list.
+func ValidateRouteHostSuffixes(suffixes []string) error {
+	for _, suffix := range suffixes {
+		if suffix != strings.ToLower(suffix) || strings.HasPrefix(suffix, ".") {
+			return fmt.Errorf("invalid allowed Route host suffix %q", suffix)
+		}
+		if net.ParseIP(suffix) != nil {
+			return fmt.Errorf("allowed Route host suffix %q must be a DNS name, not an IP address", suffix)
+		}
+		if problems := validation.IsDNS1123Subdomain(suffix); len(problems) != 0 {
+			return fmt.Errorf("allowed Route host suffix %q is not a valid DNS suffix: %s", suffix, strings.Join(problems, "; "))
+		}
+	}
+	return nil
+}
+
+// RouteHostAllowed reports whether host is allowed by the configured suffixes.
+// An empty suffix list preserves backwards-compatible behavior (all hosts).
+func RouteHostAllowed(host string, suffixes []string) bool {
+	if len(suffixes) == 0 {
+		return true
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	for _, suffix := range suffixes {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
 }

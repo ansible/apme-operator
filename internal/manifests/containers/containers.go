@@ -229,11 +229,21 @@ func PluginConfigVolumeName(name string) string {
 
 // Plugin is a third-party Plugin sidecar (org-supplied image).
 func Plugin(d resolve.Desired, p resolve.ResolvedPlugin) corev1.Container {
+	securityContext := HardenedSecurityContext()
+	if p.RunAsUser != nil {
+		securityContext.RunAsUser = p.RunAsUser
+	}
+	if p.RunAsGroup != nil {
+		securityContext.RunAsGroup = p.RunAsGroup
+	}
+	if p.RunAsNonRoot != nil {
+		securityContext.RunAsNonRoot = p.RunAsNonRoot
+	}
 	c := corev1.Container{
 		Name:            "plugin-" + p.Name,
 		Image:           p.Image,
 		ImagePullPolicy: pull(d),
-		SecurityContext: HardenedSecurityContext(),
+		SecurityContext: securityContext,
 		Env: withProxy(env(
 			"APME_PLUGIN_LISTEN", fmt.Sprintf("0.0.0.0:%d", p.Port),
 		), d),

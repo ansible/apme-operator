@@ -55,6 +55,10 @@ var errRetainedPostgresState = errors.New("managed Postgres credentials secret m
 // does not serve the OpenShift Route API.
 var errRouteAPINotAvailable = errors.New("OpenShift Route API is not available")
 
+// errRouteHostNotAllowed marks a managed Route host that is outside the
+// operator-configured allowed host suffixes.
+var errRouteHostNotAllowed = errors.New("route host is not allowed by operator configuration")
+
 // ApmeReconciler reconciles an Apme object.
 type ApmeReconciler struct {
 	client.Client
@@ -65,6 +69,9 @@ type ApmeReconciler struct {
 	HasRouteAPI bool
 	// OpenShift leaves SCC-managed pod security context defaults unset.
 	OpenShift bool
+	// AllowedRouteHostSuffixes optionally restricts managed Route hosts to the
+	// configured DNS suffixes. Empty preserves backwards-compatible behavior.
+	AllowedRouteHostSuffixes []string
 }
 
 // reader returns the uncached API reader when available, falling back to the
@@ -89,6 +96,7 @@ func (r *ApmeReconciler) reader() client.Reader {
 // +kubebuilder:rbac:groups=route.openshift.io,resources=routes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=route.openshift.io,resources=routes/custom-host,verbs=create
 
+// nolint:gocyclo
 func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -116,12 +124,25 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if d.RouteEnabled && !r.hasRouteAPI() {
 		return r.fail(ctx, cr, d, fmt.Errorf("%w: spec.exposure.route.enabled is true but route.openshift.io/v1 is not served by this cluster; use spec.exposure.ingress.enabled for vanilla Kubernetes or set spec.exposure.route.enabled: false", errRouteAPINotAvailable))
 	}
+	if err := resolve.ValidateRouteHostSuffixes(r.AllowedRouteHostSuffixes); err != nil {
+		return r.fail(ctx, cr, d, err)
+	}
 	if err := d.ResolveExposure(); err != nil {
 		d.UIBaseURL = ""
 		d.APIBaseURL = ""
 		return r.fail(ctx, cr, d, err)
 	}
 	origin := d.ExposureBaseURL()
+	if d.RouteEnabled && d.RouteHost != "" && !resolve.RouteHostAllowed(d.RouteHost, r.AllowedRouteHostSuffixes) {
+		field := "spec.exposure.uiBaseURL"
+		if !d.UI {
+			field = "spec.exposure.apiBaseURL"
+		}
+		allowed := strings.Join(r.AllowedRouteHostSuffixes, ", ")
+		d.UIBaseURL = ""
+		d.APIBaseURL = ""
+		return r.fail(ctx, cr, d, fmt.Errorf("%w: %s host %q is not under an allowed Route host suffix (allowed: %s; configure via %s or --allowed-route-host-suffixes)", errRouteHostNotAllowed, field, d.RouteHost, allowed, resolve.APMEAllowedRouteHostSuffixesEnv))
+	}
 	if d.RouteEnabled && r.hasRouteAPI() &&
 		(d.RouteHost == "" || !strings.HasPrefix(origin, "https://")) {
 		field := "spec.exposure.uiBaseURL"
@@ -133,6 +154,11 @@ func (r *ApmeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		d.UIBaseURL = ""
 		d.APIBaseURL = ""
 		return r.fail(ctx, cr, d, fmt.Errorf("%s requires an HTTPS %s and a DNS hostname for the Route", label, field))
+	}
+	if d.RouteEnabled && d.RouteTLSSecretName != "" {
+		if err := r.loadRouteTLS(ctx, &d); err != nil {
+			return r.fail(ctx, cr, d, err)
+		}
 	}
 	if err := resolve.ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
 		return r.fail(ctx, cr, d, err)
@@ -992,6 +1018,8 @@ func (r *ApmeReconciler) patchStatus(ctx context.Context, cr *apmev1alpha1.Apme,
 		set(condDegraded, metav1.ConditionTrue, "RoutePermissionDenied", recErr.Error())
 	} else if isRouteAPINotAvailable(recErr) {
 		set(condDegraded, metav1.ConditionTrue, "RouteAPINotAvailable", recErr.Error())
+	} else if isRouteHostNotAllowed(recErr) {
+		set(condDegraded, metav1.ConditionTrue, "RouteHostNotAllowed", recErr.Error())
 	} else if dbReason == reasonDatabase && recErr != nil {
 		set(condDegraded, metav1.ConditionTrue, reasonDatabase, recErr.Error())
 	} else if recErr != nil {
@@ -1014,6 +1042,8 @@ func (r *ApmeReconciler) patchStatus(ctx context.Context, cr *apmev1alpha1.Apme,
 			reason = "RoutePermissionDenied"
 		} else if isRouteAPINotAvailable(recErr) {
 			reason = "RouteAPINotAvailable"
+		} else if isRouteHostNotAllowed(recErr) {
+			reason = "RouteHostNotAllowed"
 		}
 		set(condProgressing, metav1.ConditionTrue, "Retrying", recErr.Error())
 		set(condReady, metav1.ConditionFalse, reason, recErr.Error())
@@ -1051,6 +1081,10 @@ func joinStatusMessage(current, extra, generic string) string {
 
 func isRouteAPINotAvailable(err error) bool {
 	return err != nil && errors.Is(err, errRouteAPINotAvailable)
+}
+
+func isRouteHostNotAllowed(err error) bool {
+	return err != nil && errors.Is(err, errRouteHostNotAllowed)
 }
 
 func (r *ApmeReconciler) databaseReady(ctx context.Context, d resolve.Desired) (bool, string) {

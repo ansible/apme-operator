@@ -176,6 +176,15 @@ type PluginSpec struct {
 	// on this plugin container only.
 	// +optional
 	ConfigMapRef LocalObjectRef `json:"configMapRef,omitempty"`
+
+	// SecurityContext optionally overrides container-level runAsUser,
+	// runAsGroup, and runAsNonRoot for this plugin container only. Unset fields
+	// inherit the pod-level spec.securityContext defaults (on vanilla Kubernetes
+	// the pod defaults are applied automatically; on OpenShift unset fields stay
+	// SCC-managed). fsGroup is pod-level only and is configured through
+	// spec.securityContext, not here.
+	// +optional
+	SecurityContext *ContainerSecurityContextSpec `json:"securityContext,omitempty"`
 }
 
 // DatabaseSpec selects Managed vs External Postgres (#543 contract).
@@ -222,6 +231,23 @@ type SecurityContextSpec struct {
 	FSGroup *int64 `json:"fsGroup,omitempty"`
 	// RunAsNonRoot enforces non-root containers. On vanilla Kubernetes defaults true.
 	// On OpenShift leave unset; the restricted-v2 SCC enforces non-root with a numeric UID.
+	// +optional
+	RunAsNonRoot *bool `json:"runAsNonRoot,omitempty"`
+}
+
+// ContainerSecurityContextSpec configures container-level security context
+// overrides for one plugin container. Only container-scoped fields are exposed;
+// fsGroup is pod-level only and belongs on spec.securityContext.
+type ContainerSecurityContextSpec struct {
+	// RunAsUser is the numeric UID for this plugin container only.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	RunAsUser *int64 `json:"runAsUser,omitempty"`
+	// RunAsGroup is the numeric primary GID for this plugin container only.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	RunAsGroup *int64 `json:"runAsGroup,omitempty"`
+	// RunAsNonRoot enforces a non-root container for this plugin container only.
 	// +optional
 	RunAsNonRoot *bool `json:"runAsNonRoot,omitempty"`
 }
@@ -296,7 +322,10 @@ type ExposureSpec struct {
 	// UIBaseURL is the browser-facing origin of the RHDH Local UI, with a
 	// scheme and optional port. Set it without a path or trailing slash.
 	// Required when components.ui is enabled (the default). The managed
-	// Route/Ingress host is derived from its hostname.
+	// Route/Ingress host is derived from its hostname. A non-default port is
+	// allowed only when Route and Ingress are disabled (for example port-forward
+	// or an external proxy); managed Route/Ingress exposure only serves the
+	// scheme's default port (443 for https, 80 for http).
 	// +kubebuilder:validation:Pattern=`^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`
 	// +optional
 	UIBaseURL string `json:"uiBaseURL,omitempty"`
@@ -304,7 +333,10 @@ type ExposureSpec struct {
 	// components.ui is disabled (headless). Required when headless Route or
 	// Ingress exposure is enabled. Ignored when components.ui is enabled.
 	// Set it without a path or trailing slash; the managed Route/Ingress host
-	// is derived from its hostname.
+	// is derived from its hostname. A non-default port is allowed only when
+	// Route and Ingress are disabled (for example port-forward or an external
+	// proxy); managed Route/Ingress exposure only serves the scheme's default
+	// port (443 for https, 80 for http).
 	// +kubebuilder:validation:Pattern=`^https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]+)?$`
 	// +optional
 	APIBaseURL string `json:"apiBaseURL,omitempty"`
@@ -339,6 +371,18 @@ type RouteTLSSpec struct {
 	// +kubebuilder:validation:Enum=None;Allow;Redirect
 	// +optional
 	InsecureEdgeTerminationPolicy string `json:"insecureEdgeTerminationPolicy,omitempty"`
+	// SecretName optionally references a same-namespace TLS Secret supplying
+	// the Route certificate instead of the OpenShift router default. The Secret
+	// must contain non-empty tls.crt and tls.key keys with a matching PEM
+	// certificate/key pair, and may contain a PEM ca.crt chain/bundle that is
+	// placed in the Route caCertificate field. The Secret is user-owned: the
+	// operator reads it on each reconcile, never adopts or deletes it, and
+	// updates the Route when its content changes. The certificate and key are
+	// copied into the managed Route spec.tls fields, so principals with Route
+	// read access in this namespace can read them. Only edge termination is
+	// supported.
+	// +optional
+	SecretName string `json:"secretName,omitempty"`
 }
 
 // IngressSpec is optional vanilla Kubernetes Ingress. The managed host is

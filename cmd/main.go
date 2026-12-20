@@ -42,6 +42,7 @@ import (
 
 	apmev1alpha1 "github.com/ansible/apme-operator/api/v1alpha1"
 	"github.com/ansible/apme-operator/internal/controller"
+	"github.com/ansible/apme-operator/internal/resolve"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -96,6 +97,7 @@ func main() {
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
+	var allowedRouteHostSuffixes string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -114,6 +116,11 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	flag.StringVar(&allowedRouteHostSuffixes, "allowed-route-host-suffixes",
+		os.Getenv(resolve.APMEAllowedRouteHostSuffixesEnv),
+		"Comma-separated DNS suffixes allowed for managed OpenShift Route hosts "+
+			"(defaults to "+resolve.APMEAllowedRouteHostSuffixesEnv+
+			"; empty allows any valid host for compatibility).")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -121,6 +128,12 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	routeHostSuffixes, err := resolve.ParseRouteHostSuffixes(allowedRouteHostSuffixes)
+	if err != nil {
+		setupLog.Error(err, "invalid allowed Route host suffix configuration")
+		os.Exit(1)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -240,11 +253,12 @@ func main() {
 	hasSCC, sccKnown := detectAPI(mgr.GetRESTMapper(), sccGK)
 	routeAPI, openShift := resolveCapabilities(hasRoute, routeKnown, hasSCC, sccKnown)
 	if err := (&controller.ApmeReconciler{
-		Client:      mgr.GetClient(),
-		APIReader:   mgr.GetAPIReader(),
-		Scheme:      mgr.GetScheme(),
-		HasRouteAPI: routeAPI,
-		OpenShift:   openShift,
+		Client:                   mgr.GetClient(),
+		APIReader:                mgr.GetAPIReader(),
+		Scheme:                   mgr.GetScheme(),
+		HasRouteAPI:              routeAPI,
+		OpenShift:                openShift,
+		AllowedRouteHostSuffixes: routeHostSuffixes,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Apme")
 		os.Exit(1)

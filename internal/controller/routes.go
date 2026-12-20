@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"strings"
@@ -228,4 +230,47 @@ func (r *ApmeReconciler) routeAdmissionMessage(ctx context.Context, d resolve.De
 		return fmt.Sprintf("Route %q has not been admitted by the OpenShift router", name)
 	}
 	return ""
+}
+
+// loadRouteTLS validates the user-provided Route TLS Secret and copies its PEM
+// material into the desired state. The Secret is read-only from the operator's
+// perspective (never adopted or deleted); Route SSA picks up content changes.
+func (r *ApmeReconciler) loadRouteTLS(ctx context.Context, d *resolve.Desired) error {
+	sec, err := r.getSecret(ctx, d.Namespace, d.RouteTLSSecretName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("route TLS secret %q not found in namespace %q", d.RouteTLSSecretName, d.Namespace)
+		}
+		return fmt.Errorf("load route TLS secret %q: %w", d.RouteTLSSecretName, err)
+	}
+	if !sec.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("route TLS secret %q is being deleted", d.RouteTLSSecretName)
+	}
+	cert, err := requireSecretKey(sec, "tls.crt")
+	if err != nil {
+		return fmt.Errorf("route TLS secret: %w", err)
+	}
+	key, err := requireSecretKey(sec, "tls.key")
+	if err != nil {
+		return fmt.Errorf("route TLS secret: %w", err)
+	}
+	if _, err := tls.X509KeyPair(cert, key); err != nil {
+		return fmt.Errorf("route TLS secret %q tls.crt/tls.key are not a valid PEM certificate/key pair: %v", d.RouteTLSSecretName, err)
+	}
+	var ca []byte
+	if value, ok := secretKeyValue(sec, "ca.crt"); ok {
+		if !x509.NewCertPool().AppendCertsFromPEM(value) {
+			return fmt.Errorf("route TLS secret %q key \"ca.crt\" must contain PEM certificate(s)", d.RouteTLSSecretName)
+		}
+		ca = value
+	} else if raw, exists := sec.Data["ca.crt"]; exists && len(raw) == 0 {
+		return fmt.Errorf("route TLS secret %q key \"ca.crt\" must contain PEM certificate(s)", d.RouteTLSSecretName)
+	}
+	if d.RouteTermination != "" && d.RouteTermination != "edge" {
+		return fmt.Errorf("route TLS secret is only supported with edge termination, got %q", d.RouteTermination)
+	}
+	d.RouteTLSCertificate = string(cert)
+	d.RouteTLSKey = string(key)
+	d.RouteTLSCA = string(ca)
+	return nil
 }

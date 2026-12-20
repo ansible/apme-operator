@@ -87,10 +87,51 @@ make test
 | `make test-e2e` | Kind + ginkgo e2e (optional / slower) |
 | `make bundle` | OLM bundle generation |
 
-envtest coverage includes managed Postgres, external Secret, Abbenay on/off cleanup, UI/NetworkPolicy/TLS cleanup, leftover Postgres detection across all managed objects, and managed→external mode switch (leftover Postgres is not deleted). Fake-client unit tests cover Route garbage collection, host recreate, image-pull status messages, and managed Postgres API error propagation.
+envtest coverage includes managed Postgres, external Secret, Abbenay on/off cleanup, UI/NetworkPolicy/TLS cleanup, leftover Postgres detection across all managed objects, and managed→external mode switch (leftover Postgres is not deleted). Fake-client unit tests cover Route garbage collection, host recreate/recreate-on-change, Route TLS Secret validation/rotation, Route host suffix allowlisting, managed exposure port validation, image-pull status messages, and managed Postgres API error propagation.
 
-CI mirrors these targets: `.github/workflows/test.yml`, `prek.yml`,
-`test-e2e.yml`, and `release.yml` (on version tags).
+CI mirrors these targets: `.github/workflows/test.yml` (also builds
+`config/samples` and `config/manifests` with kustomize and validates the OLM
+bundle via `make bundle`), `prek.yml`, `test-e2e.yml`, and `release.yml` (on
+version tags; also generates/validates the OLM bundle and publishes
+bundle/catalog images).
+
+### End-to-end tests
+
+`make test-e2e` creates a Kind cluster, builds and loads the manager image,
+installs CRDs, and runs `test/e2e/`. The suite covers:
+
+- **Manager (vanilla Kind):** manager pod runs under a restricted-Pod-Security
+  namespace, serves authenticated metrics, and the metrics endpoint is scraped
+  through a TokenRequest token.
+- **Operand reconciliation (vanilla Kubernetes):** applies an `Apme` CR in a
+  `restricted` Pod Security namespace with UI/optional validators disabled and
+  managed Postgres enabled (headless, no Route/Ingress). Because Kind has no
+  dynamic storage provisioner in this setup, the test pre-creates static
+  `hostPath` PVs with a `no-provisioner` StorageClass and prepares node
+  directories with the operand UID/GID via `docker exec`. It verifies the
+  operator creates the Deployment, Postgres StatefulSet, Services, and PVCs;
+  that vanilla pod security defaults are applied (APME 1001/1001/1001 and
+  `runAsNonRoot: true`, Postgres 26/26/26); that PVCs bind and are actually
+  writable from a restricted-PSA writer pod; that the Deployment, StatefulSet,
+  and operand pods become Ready; and that `Apme` status reports `Ready=True`
+  with `database=Managed`.
+- **Images:** the suite pulls the default APME/Postgres images plus a small
+  `busybox` image for the PVC write check, so CI needs network access to those
+  registries and a generous timeout.
+
+**OpenShift limitation:** default CI has no OpenShift cluster, so Route API
+discovery/admission, `routes/custom-host` RBAC, OpenShift `restricted-v2` SCC
+UID/GID assignment, custom Route TLS Secrets on a real router, and live OLM /
+`ClusterExtension` installation are not exercised end-to-end in CI. Their
+controller/manifest logic is covered by envtest and fake-client tests, and the
+OLM bundle is validated (`operator-sdk bundle validate ./bundle`) during
+release. Do not add a guaranteed-failing OCP job; when an OpenShift cluster is
+available, manually verify (or add a separately gated workflow configured with
+cluster credentials) by deploying `install.yaml` or the OLM bundle, applying an
+`Apme` CR with `exposure.route.enabled: true` (and optionally
+`exposure.route.tls.secretName`), checking `status.conditions`/`status.url` and
+Route admission, and confirming SCC-assigned securityContext fields remain
+unset in the operand pods.
 
 ## Release
 
@@ -106,8 +147,13 @@ kubectl apply -f https://github.com/ansible/apme-operator/releases/latest/downlo
 2. Tag the repo: `git tag v0.1.0 && git push upstream v0.1.0`
 3. `.github/workflows/release.yml` builds `linux/amd64` + `linux/arm64`, verifies
    both arches are in the pushed index, pushes to `ghcr.io/<owner>/apme-operator`,
-   attaches `dist/install.yaml` to a GitHub Release, and mirrors to Quay when
+   builds and validates the OLM bundle, publishes
+   `ghcr.io/<owner>/apme-operator-bundle` (multi-arch) and
+   `ghcr.io/<owner>/apme-operator-catalog` images, attaches `dist/install.yaml`
+   and `dist/bundle.tar.gz` to a GitHub Release, and mirrors images to Quay when
    `QUAY_USERNAME` / `QUAY_PASSWORD` are configured.
+   OLM installation and `ClusterExtension` examples live in
+   [olm-install.md](olm-install.md) and `deploy/olm/`.
 
 Local equivalent:
 
