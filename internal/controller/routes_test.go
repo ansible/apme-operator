@@ -2,7 +2,15 @@ package controller
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -16,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	apmev1alpha1 "github.com/ansible/apme-operator/api/v1alpha1"
 	"github.com/ansible/apme-operator/internal/manifests"
@@ -388,4 +397,242 @@ func TestPatchStatusSurfacesRouteAdmissionFailure(t *testing.T) {
 	g.Expect(ready).NotTo(BeNil())
 	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(ready.Message).To(ContainSubstring("HostAlreadyClaimed"))
+}
+
+func routeTLSCertData(t *testing.T, dnsName string) map[string][]byte {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	caSerial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTpl := &x509.Certificate{
+		SerialNumber:          caSerial,
+		Subject:               pkix.Name{CommonName: "route-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafSerial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTpl := &x509.Certificate{
+		SerialNumber: leafSerial,
+		Subject:      pkix.Name{CommonName: dnsName},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{dnsName},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string][]byte{
+		"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		"tls.key": pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+		"ca.crt":  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
+	}
+}
+
+func TestRouteTLSSecretLoadsAndRotates(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	scheme := routeScheme(t)
+	cr := &apmev1alpha1.Apme{ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default", UID: "uid-1"}}
+	initial := routeTLSCertData(t, "apme.apps.example.com")
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "route-tls", Namespace: "default"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       initial,
+	}
+	d := testDesired()
+	d.RouteTLSSecretName = sec.Name
+	d.RouteHost = "apme.apps.example.com"
+	d.UIBaseURL = "https://apme.apps.example.com"
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cr, sec).Build()
+	r := &ApmeReconciler{Client: cl, Scheme: scheme, HasRouteAPI: true}
+
+	g.Expect(r.loadRouteTLS(ctx, &d)).To(Succeed())
+	g.Expect(d.RouteTLSCertificate).To(ContainSubstring("BEGIN CERTIFICATE"))
+	g.Expect(d.RouteTLSKey).To(ContainSubstring("PRIVATE KEY"))
+	g.Expect(d.RouteTLSCA).To(ContainSubstring("BEGIN CERTIFICATE"))
+
+	g.Expect(r.ensureRoutes(ctx, cr, d)).To(Succeed())
+	got := newRoute()
+	g.Expect(cl.Get(ctx, client.ObjectKey{Name: "apme-ui", Namespace: "default"}, got)).To(Succeed())
+	for key, want := range map[string]string{
+		"certificate":   d.RouteTLSCertificate,
+		"key":           d.RouteTLSKey,
+		"caCertificate": d.RouteTLSCA,
+	} {
+		value, found, err := unstructured.NestedString(got.Object, "spec", "tls", key)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(found).To(BeTrue(), "spec.tls.%s", key)
+		g.Expect(value).To(Equal(want))
+	}
+	initialCert := string(initial["tls.crt"])
+
+	t.Log("rotating the user-provided Secret content updates the Route via SSA")
+	rotated := routeTLSCertData(t, "apme.apps.example.com")
+	current := &corev1.Secret{}
+	g.Expect(cl.Get(ctx, client.ObjectKeyFromObject(sec), current)).To(Succeed())
+	current.Data = rotated
+	current.StringData = nil
+	g.Expect(cl.Update(ctx, current)).To(Succeed())
+	g.Expect(r.loadRouteTLS(ctx, &d)).To(Succeed())
+	g.Expect(r.ensureRoutes(ctx, cr, d)).To(Succeed())
+	g.Expect(cl.Get(ctx, client.ObjectKey{Name: "apme-ui", Namespace: "default"}, got)).To(Succeed())
+	value, found, err := unstructured.NestedString(got.Object, "spec", "tls", "certificate")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(value).NotTo(Equal(initialCert))
+	g.Expect(value).To(Equal(string(rotated["tls.crt"])))
+
+	t.Log("never adopting or deleting the user-provided Secret")
+	g.Expect(cl.Get(ctx, client.ObjectKeyFromObject(sec), current)).To(Succeed())
+	g.Expect(current.OwnerReferences).To(BeEmpty())
+
+	t.Log("omitting CA when not present and supporting cert/key-only Secrets")
+	current.Data = map[string][]byte{"tls.crt": rotated["tls.crt"], "tls.key": rotated["tls.key"]}
+	g.Expect(cl.Update(ctx, current)).To(Succeed())
+	g.Expect(r.loadRouteTLS(ctx, &d)).To(Succeed())
+	g.Expect(d.RouteTLSCA).To(BeEmpty())
+	g.Expect(r.ensureRoutes(ctx, cr, d)).To(Succeed())
+	g.Expect(cl.Get(ctx, client.ObjectKey{Name: "apme-ui", Namespace: "default"}, got)).To(Succeed())
+	_, found, _ = unstructured.NestedString(got.Object, "spec", "tls", "caCertificate")
+	g.Expect(found).To(BeFalse())
+}
+
+func TestLoadRouteTLSRejectsMissingAndInvalidSecrets(t *testing.T) {
+	ctx := context.Background()
+	scheme := routeScheme(t)
+	valid := routeTLSCertData(t, "apme.apps.example.com")
+	badKey := routeTLSCertData(t, "apme.apps.example.com")
+	mismatchedKey := routeTLSCertData(t, "other.example.com")
+
+	cases := []struct {
+		name    string
+		secret  *corev1.Secret
+		wantMsg string
+	}{
+		{
+			name:    "missing secret",
+			wantMsg: "not found",
+		},
+		{
+			name: "missing tls.key",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "route-bad", Namespace: "default"},
+				Data:       map[string][]byte{"tls.crt": valid["tls.crt"]},
+			},
+			wantMsg: "tls.key",
+		},
+		{
+			name: "invalid certificate",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "route-bad", Namespace: "default"},
+				Data:       map[string][]byte{"tls.crt": []byte("not-a-cert"), "tls.key": badKey["tls.key"]},
+			},
+			wantMsg: "not a valid PEM certificate/key pair",
+		},
+		{
+			name: "mismatched key",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "route-bad", Namespace: "default"},
+				Data:       map[string][]byte{"tls.crt": valid["tls.crt"], "tls.key": mismatchedKey["tls.key"]},
+			},
+			wantMsg: "not a valid PEM certificate/key pair",
+		},
+		{
+			name: "invalid ca",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "route-bad", Namespace: "default"},
+				Data: map[string][]byte{
+					"tls.crt": valid["tls.crt"], "tls.key": valid["tls.key"], "ca.crt": []byte("not-a-ca"),
+				},
+			},
+			wantMsg: "ca.crt",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			objs := []client.Object{}
+			if tc.secret != nil {
+				objs = append(objs, tc.secret)
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+			r := &ApmeReconciler{Client: cl, Scheme: scheme}
+			d := testDesired()
+			d.RouteTLSSecretName = "route-bad"
+			if tc.secret == nil {
+				d.RouteTLSSecretName = "route-missing"
+			}
+			err := r.loadRouteTLS(ctx, &d)
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).To(ContainSubstring(tc.wantMsg))
+			g.Expect(err.Error()).NotTo(ContainSubstring("PRIVATE KEY"))
+		})
+	}
+}
+
+func TestRouteHostSuffixDenied(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	scheme := routeScheme(t)
+	cr := &apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default", UID: "uid-1"},
+		Spec: apmev1alpha1.ApmeSpec{
+			Exposure: apmev1alpha1.ExposureSpec{
+				UIBaseURL: "https://apme.evil.example.com",
+				Route:     apmev1alpha1.RouteSpec{Enabled: true},
+			},
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cr).WithStatusSubresource(cr).Build()
+	r := &ApmeReconciler{
+		Client:                   cl,
+		Scheme:                   scheme,
+		HasRouteAPI:              true,
+		AllowedRouteHostSuffixes: []string{"apps.example.com"},
+	}
+	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cr)})
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("not under an allowed Route host suffix"))
+	g.Expect(err.Error()).To(ContainSubstring("apps.example.com"))
+	g.Expect(err.Error()).To(ContainSubstring("APME_ALLOWED_ROUTE_HOST_SUFFIXES"))
+	got := &apmev1alpha1.Apme{}
+	g.Expect(cl.Get(ctx, client.ObjectKeyFromObject(cr), got)).To(Succeed())
+	degraded := statusCondition(got, "Degraded")
+	g.Expect(degraded).NotTo(BeNil())
+	g.Expect(degraded.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(degraded.Reason).To(Equal("RouteHostNotAllowed"))
+	ready := statusCondition(got, "Ready")
+	g.Expect(ready).NotTo(BeNil())
+	g.Expect(ready.Reason).To(Equal("RouteHostNotAllowed"))
 }

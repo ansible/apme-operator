@@ -1,0 +1,13 @@
+apiVersion: olm.operatorframework.io/v1
+kind: ClusterExtension
+metadata:
+  name: apme-operator
+spec:
+  namespace: apme-operator-system
+  source:
+    sourceType: Catalog
+    catalog:
+      packageName: apme-operator
+      # Pin a release version or use a semver range such as ">=0.1.0, <0.2.0".
+      version: 0.1.0
+      upgradeConstraintPolicy: CatalogProvided

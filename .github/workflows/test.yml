@@ -20,6 +20,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Build kustomize configs
+        run: |
+          make kustomize
+          ./bin/kustomize build config/samples > /tmp/config-samples.yaml
+          ./bin/kustomize build config/manifests > /tmp/config-manifests.yaml
+
+      - name: Validate OLM bundle
+        run: make bundle IMG=example.com/apme-operator:v0.0.1 VERSION=0.0.1
+
       - name: Running Tests
         run: |
           go mod tidy

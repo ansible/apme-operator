@@ -459,3 +459,130 @@ func TestExternalDatabaseCABundleDefaults(t *testing.T) {
 		t.Fatalf("external CA defaults = %q/%q enabled=%v", d.ExternalDBCAConfigMap, d.ExternalDBCAKey, d.DatabaseCABundleEnabled())
 	}
 }
+
+func TestResolveExposureManagedPorts(t *testing.T) {
+	tests := []struct {
+		name           string
+		origin         string
+		headless       bool
+		routeEnabled   bool
+		ingressEnabled bool
+		wantErr        string
+	}{
+		{name: "unexposed custom port allowed", origin: "http://apme.example.com:8081"},
+		{name: "unexposed https custom port allowed", origin: "https://apme.example.com:8443"},
+		{name: "route default https port allowed", origin: "https://apme.example.com", routeEnabled: true},
+		{name: "route explicit default https port allowed", origin: "https://apme.example.com:443", routeEnabled: true},
+		{name: "route custom https port rejected", origin: "https://apme.example.com:8443", routeEnabled: true, wantErr: "managed Route/Ingress exposure only serves the default https port (443)"},
+		{name: "ingress custom http port rejected", origin: "http://apme.example.com:8080", ingressEnabled: true, wantErr: "managed Route/Ingress exposure only serves the default http port (80)"},
+		{name: "headless ingress default port allowed", origin: "https://api.example.com:443", headless: true, ingressEnabled: true},
+		{name: "headless route custom port rejected", origin: "https://api.example.com:8443", headless: true, routeEnabled: true, wantErr: "spec.exposure.apiBaseURL"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Desired{
+				UI:             !tt.headless,
+				RouteEnabled:   tt.routeEnabled,
+				IngressEnabled: tt.ingressEnabled,
+			}
+			if tt.headless {
+				d.APIBaseURL = tt.origin
+			} else {
+				d.UIBaseURL = tt.origin
+			}
+			err := d.ResolveExposure()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ResolveExposure() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("ResolveExposure() = %v, want error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestRouteHostSuffixes(t *testing.T) {
+	got, err := ParseRouteHostSuffixes(" .apps.example.com , apps.other.example ")
+	if err != nil {
+		t.Fatalf("ParseRouteHostSuffixes() = %v", err)
+	}
+	if len(got) != 2 || got[0] != "apps.example.com" || got[1] != "apps.other.example" {
+		t.Fatalf("suffixes = %#v", got)
+	}
+	if got, err := ParseRouteHostSuffixes("  "); err != nil || got != nil {
+		t.Fatalf("empty parse = %#v, %v; want nil, nil", got, err)
+	}
+	for _, invalid := range []string{"apps.example.com,,other.example", "bad_suffix", "192.0.2.10", "."} {
+		if _, err := ParseRouteHostSuffixes(invalid); err == nil {
+			t.Errorf("ParseRouteHostSuffixes(%q) = nil, want error", invalid)
+		}
+	}
+	if err := ValidateRouteHostSuffixes(got); err != nil {
+		t.Fatalf("ValidateRouteHostSuffixes(valid) = %v", err)
+	}
+	if err := ValidateRouteHostSuffixes([]string{".apps.example.com"}); err == nil {
+		t.Fatal("ValidateRouteHostSuffixes accepted an unnormalized leading dot")
+	}
+
+	cases := []struct {
+		host     string
+		suffixes []string
+		want     bool
+	}{
+		{host: "apme.apps.example.com", suffixes: []string{"apps.example.com"}, want: true},
+		{host: "apme.apps.example.com", suffixes: []string{".apps.example.com"}, want: false},
+		{host: "apps.example.com", suffixes: []string{"apps.example.com"}, want: true},
+		{host: "APME.APPS.EXAMPLE.COM", suffixes: []string{"apps.example.com"}, want: true},
+		{host: "evil-apps.example.com", suffixes: []string{"apps.example.com"}, want: false},
+		{host: "apme.apps.other.example", suffixes: []string{"apps.example.com"}, want: false},
+		{host: "anything.example.com", suffixes: nil, want: true},
+	}
+	for _, tt := range cases {
+		if got := RouteHostAllowed(tt.host, tt.suffixes); got != tt.want {
+			t.Errorf("RouteHostAllowed(%q, %#v) = %v, want %v", tt.host, tt.suffixes, got, tt.want)
+		}
+	}
+}
+
+func TestResolvePluginSecurityContext(t *testing.T) {
+	uid := int64(2002)
+	gid := int64(3003)
+	nonRoot := false
+	d := From(&apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+		Spec: apmev1alpha1.ApmeSpec{
+			Plugins: []apmev1alpha1.PluginSpec{
+				{
+					Name:  "override",
+					Image: "example/override:1",
+					SecurityContext: &apmev1alpha1.ContainerSecurityContextSpec{
+						RunAsUser:    &uid,
+						RunAsGroup:   &gid,
+						RunAsNonRoot: &nonRoot,
+					},
+				},
+				{Name: "inherits", Image: "example/inherits:1"},
+			},
+		},
+	})
+	if len(d.Plugins) != 2 {
+		t.Fatalf("plugins = %#v", d.Plugins)
+	}
+	byName := map[string]ResolvedPlugin{}
+	for _, p := range d.Plugins {
+		byName[p.Name] = p
+	}
+	override := byName["override"]
+	if override.RunAsUser == nil || *override.RunAsUser != uid ||
+		override.RunAsGroup == nil || *override.RunAsGroup != gid ||
+		override.RunAsNonRoot == nil || *override.RunAsNonRoot != false {
+		t.Fatalf("override security context = %+v", override)
+	}
+	inherits := byName["inherits"]
+	if inherits.RunAsUser != nil || inherits.RunAsGroup != nil || inherits.RunAsNonRoot != nil {
+		t.Fatalf("inherits security context = %+v, want nil overrides", inherits)
+	}
+}

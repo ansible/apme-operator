@@ -25,7 +25,9 @@ kubectl apply -f https://github.com/ansible/apme-operator/releases/download/v0.1
 ```
 
 Each GitHub Release attaches `install.yaml` with the controller image pinned to that tag
-(`ghcr.io/ansible/apme-operator:<version>`). For local iteration, use the
+(`ghcr.io/ansible/apme-operator:<version>`). Releases also publish OLM bundle and
+catalog images for OpenShift OLM and OLMv1 `ClusterExtension` installs; see the
+[OLM installation guide](olm-install.md). For local iteration, use the
 [development build-and-deploy](development.md#build-and-deploy) path.
 
 ## Deploy an Apme instance
@@ -84,16 +86,17 @@ Samples in-repo:
 | `image.registry` | `quay.io/ansible`; images are `{registry}/apme-{name}:{version}` |
 | `replicas` | `1` (maximum 1 in v1) |
 | `components.*` | Optional toggles (`gitleaks`, `collectionHealth`, `depAudit`, `ui`); omitted booleans default **true** |
-| `exposure.uiBaseURL` | Browser-facing origin of the RHDH Local UI. **Required** whenever `components.ui` is enabled (the default). Drives Backstage URLs/CORS and the managed exposure hostname |
-| `exposure.apiBaseURL` | Browser-facing origin of the Gateway API in headless mode (`components.ui: false`). **Required** when headless Route or Ingress exposure is enabled; ignored when UI is on |
-| `plugins` | Optional third-party Plugin sidecars; omitted/empty = none (see below) |
+| `exposure.uiBaseURL` | Browser-facing origin of the RHDH Local UI. **Required** whenever `components.ui` is enabled (the default). Drives Backstage URLs/CORS and the managed exposure hostname. Optional custom ports are only valid when Route and Ingress are disabled (external proxy/port-forward); managed Route/Ingress exposure only serves port 443 (https) or 80 (http) |
+| `exposure.apiBaseURL` | Browser-facing origin of the Gateway API in headless mode (`components.ui: false`). **Required** when headless Route or Ingress exposure is enabled; ignored when UI is on. Same default-port restriction as `uiBaseURL` when Route/Ingress are enabled |
+| `plugins` | Optional third-party Plugin sidecars; omitted/empty = none (see below). Per-plugin `securityContext` can override `runAsUser`, `runAsGroup`, and `runAsNonRoot` for that container |
 | `database` | Managed Postgres unless `connectionSecretRef.name` is set |
 | `storage` | PVC sizes for sessions and Galaxy proxy cache, and an optional existing claim for Gateway Git fetches. Sizes can be increased; shrinking or changing `storageClass` is rejected; negative sizes are rejected and omitted/zero sizes use the defaults |
 | `securityContext` | Pod-level `runAsUser`, `runAsGroup`, `fsGroup`, `runAsNonRoot` for the APME Deployment. On vanilla Kubernetes defaults to 1001/1001/1001 and `runAsNonRoot: true`; on OpenShift defaults remain unset for the SCC namespace range |
 | `database.postgres.securityContext` | Pod-level security context for managed Postgres. Vanilla defaults 26/26/26 and `runAsNonRoot: true`; OpenShift defaults unset for SCC ranges |
 | `database.caBundleConfigMapRef` | External Postgres only: same-namespace PEM CA bundle ConfigMap/key (default key `ca-bundle.crt`) for TLS verification |
 | `galaxyProxy.tls` | Default collection-download verification and optional Hub CA ConfigMap |
-| `exposure.route` | **Opt-in** (`enabled: false` by default); needs the OpenShift Route API and an HTTPS `uiBaseURL` (or `apiBaseURL` when headless) with a DNS hostname. The Route host is derived from that origin; on clusters without the Route API enabling it fails with `Degraded=True`/`RouteAPINotAvailable` |
+| `exposure.route` | **Opt-in** (`enabled: false` by default); needs the OpenShift Route API and an HTTPS `uiBaseURL` (or `apiBaseURL` when headless) with a DNS hostname. The Route host is derived from that origin; on clusters without the Route API enabling it fails with `Degraded=True`/`RouteAPINotAvailable`. Optional `route.tls.secretName` supplies a same-namespace Route TLS certificate; operator-configured allowed host suffixes are enforced when set |
+| `exposure.route.tls.secretName` | Optional user-owned same-namespace TLS Secret (`tls.crt`, `tls.key`, optional `ca.crt`) loaded into the managed Route (`certificate`/`key`/`caCertificate`). Edge termination only; changes update the Route; the Secret is never adopted or deleted |
 | `exposure.ingress` | Optional vanilla Kubernetes Ingress. The Ingress host is derived from the active origin; an IP origin produces a hostless Ingress. Ready/URL wait for an Ingress controller to populate `status.loadBalancer` |
 | `abbenay` | AI sidecar; **off** by default |
 | `resources` | Optional floor overrides applied to every APME container |
@@ -156,10 +159,25 @@ Set all pod values to numeric non-root values for restricted Pod Security
 Admission. On OpenShift do not set values that fall outside the namespace SCC
 range; omit them to let SCC admission choose. Custom plugin and Postgres images
 must run with the configured UID/GID (the default Abbenay image resolves to UID
-1001 and works with the vanilla defaults). `spec.securityContext` is pod-wide
-and applies to every container in the Simple pod, so it cannot vary per plugin;
-custom plugin images that hard-code a different UID must either support the
-configured UID or be paired with compatible container images.
+1001 and works with the vanilla defaults).
+
+`spec.securityContext` is pod-wide and applies to every container in the Simple
+pod. If a custom plugin image hard-codes a different UID/GID, set
+`spec.plugins[].securityContext` to override `runAsUser`, `runAsGroup`, and/or
+`runAsNonRoot` for that plugin container only; unset fields continue to inherit
+the pod defaults (vanilla) or remain SCC-managed (OpenShift). `fsGroup` is
+pod-level only and cannot be overridden per plugin. Example:
+
+```yaml
+spec:
+  plugins:
+    - name: orgpolicy
+      image: registry.example.com/apme-plugin-orgpolicy:1.0
+      securityContext:
+        runAsUser: 2000
+        runAsGroup: 2000
+        runAsNonRoot: true
+```
 
 ### Gateway Git fetch storage
 
@@ -240,6 +258,37 @@ Ingress or an external proxy. When a proxy terminates the browser origin,
 forward the original Host matching that origin; separate Route/Ingress host
 overrides are not supported.
 
+Managed Route and Ingress exposure only serves the scheme's default port
+(`443` for `https`, `80` for `http`). A custom port in `uiBaseURL`/`apiBaseURL`
+is rejected with `Degraded=True` while Route or Ingress is enabled; use the
+default port, or disable managed exposure and put an external proxy/port-forward
+in front of the service for non-default ports.
+
+#### Route host allowlist and custom certificates
+
+When OLM aggregates the `Apme` CRD into `edit`, any namespace tenant with `edit`
+could otherwise request an arbitrary custom Route host through
+`spec.exposure.uiBaseURL`. Operators installed via OLM can restrict managed
+Route hosts with the operator flag
+`--allowed-route-host-suffixes` or environment variable
+`APME_ALLOWED_ROUTE_HOST_SUFFIXES` (comma-separated DNS suffixes, leading dots
+accepted, for example `apps.example.com,apps.other.example`). A host must equal
+an allowed suffix or end with `.<suffix>` (case-insensitive). Empty/unset keeps
+the previous compatibility behavior (any valid DNS host allowed). Invalid
+suffix configuration fails operator startup; a disallowed `Apme` host fails
+reconciliation with `Degraded=True`/`Ready=False` reason `RouteHostNotAllowed`.
+
+Routes use the OpenShift router's default certificate unless
+`spec.exposure.route.tls.secretName` references a same-namespace TLS Secret
+containing a matching PEM `tls.crt`/`tls.key` pair (and optional PEM `ca.crt`
+for `caCertificate`). Only `edge` termination is supported. The operator
+validates the Secret on every reconcile, never adopts or deletes it, and updates
+the Route when the referenced certificate content changes. Missing or invalid
+Secrets fail reconciliation with a clear error. The certificate and key are
+copied into the managed Route `spec.tls` fields, so principals with Route read
+access in the namespace (for example namespace `view`) can read them; use this
+option only where that visibility is acceptable.
+
 The UI serves its own auth and plugin endpoints and proxies `/api/v1` to the
 Gateway over pod-local HTTP; the Gateway keeps the versioned API on
 `/api/v1` beside the UI. This is the personal RHDH profile with guest sign-in
@@ -278,6 +327,13 @@ spec:
       # port: 50100   # optional; omit to auto-assign in 50100–50199
       configMapRef:
         name: orgpolicy-data   # optional; mounted read-only at /etc/apme-plugin
+      # Optional container-level overrides for this plugin only. Unset fields
+      # inherit pod defaults (vanilla) or stay SCC-managed (OpenShift).
+      # fsGroup is pod-level only via spec.securityContext.
+      # securityContext:
+      #   runAsUser: 2000
+      #   runAsGroup: 2000
+      #   runAsNonRoot: true
 ```
 
 | Contract | Value |
@@ -485,7 +541,7 @@ Status surfaces a public URL when ready:
 kubectl get apme apme -n apme -o jsonpath='{.status.url}{"\n"}'
 ```
 
-Conditions include `Ready`, `Progressing`, `Degraded`, and `DatabaseReady`. Columns: `kubectl get apme`. `Degraded` reasons include `ImagePullError`, `WorkloadError`, `StoragePending`, `StorageLost`, `StorageError`, `DatabaseError`, `RoutePermissionDenied`, `RouteAPINotAvailable`, `LeftoverManagedPostgres`, and `ReconcileError`.
+Conditions include `Ready`, `Progressing`, `Degraded`, and `DatabaseReady`. Columns: `kubectl get apme`. `Degraded` reasons include `ImagePullError`, `WorkloadError`, `StoragePending`, `StorageLost`, `StorageError`, `DatabaseError`, `RoutePermissionDenied`, `RouteAPINotAvailable`, `RouteHostNotAllowed`, `LeftoverManagedPostgres`, and `ReconcileError`.
 
 ## Vanilla Kubernetes (non-OpenShift)
 
@@ -523,6 +579,7 @@ See [`config/samples/apme_v1alpha1_apme_ingress.yaml`](../config/samples/apme_v1
 |---|---|---|
 | `Degraded=True` `RouteAPINotAvailable`, `Ready=False` | Route API not served; use Ingress or disable route | Set `exposure.route.enabled: false` and `exposure.ingress.enabled: true` on vanilla Kubernetes |
 | `Degraded=True` `RoutePermissionDenied` | missing `routes/custom-host` permission | Grant the operator SA `create` on `route.openshift.io/routes/custom-host` (bundled ClusterRole) or disable Route |
+| `Degraded=True` `RouteHostNotAllowed` | host is outside the configured allowed Route host suffixes | Use a host under `APME_ALLOWED_ROUTE_HOST_SUFFIXES`/`--allowed-route-host-suffixes`, or adjust the operator configuration |
 | `Ready=False` with Route admission message | `Route ... was not admitted: HostAlreadyClaimed: ...` | Change the origin hostname or remove the conflicting Route; ensure host is under the router domain and DNS/certificate cover it |
 | `Ready=False` with Ingress message | `Ingress ... is not served yet (no load balancer address)` | Install/enable an Ingress controller, set `exposure.ingress.className` or cluster default IngressClass, and check Ingress events |
 | `Degraded=True` `StoragePending` / `StorageLost` / `StorageError` | `PVC ... is Pending` / `is Lost` / unreadable | Check `kubectl get sc,pvc -n <ns>`; configure `storageClass`/default StorageClass; verify CSI provisioning; delete/recreate Lost PVC |

@@ -15,6 +15,8 @@ spec:
     ui: true
   exposure:
     # Browser origin; the Ingress host is derived from this hostname.
+    # Managed Ingress only serves the default scheme port (443/https or 80/http);
+    # use a custom port only with Route and Ingress disabled (external proxy).
     # For an IP origin use http://<ingress-ip> and omit tlsSecretName.
     uiBaseURL: https://apme.ingress.example.com
     route:

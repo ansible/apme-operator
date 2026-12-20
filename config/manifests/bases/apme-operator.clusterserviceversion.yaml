@@ -1,0 +1,174 @@
+apiVersion: operators.coreos.com/v1alpha1
+kind: ClusterServiceVersion
+metadata:
+  annotations:
+    alm-examples: |-
+      [
+        {
+          "apiVersion": "apme.ansible.com/v1alpha1",
+          "kind": "Apme",
+          "metadata": {
+            "name": "apme-sample"
+          },
+          "spec": {
+            "version": "2026.12.2",
+            "replicas": 1,
+            "exposure": {
+              "uiBaseURL": "https://apme.apps.example.com",
+              "route": {
+                "enabled": true
+              }
+            },
+            "abbenay": {
+              "enabled": false
+            }
+          }
+        }
+      ]
+    capabilities: Basic Install
+    categories: Security
+    containerImage: ghcr.io/ansible/apme-operator:v0.0.1
+    createdAt: "2026-12-20T00:00:00Z"
+    description: Deploys and manages APME (Ansible Policy and Model Evaluation) on OpenShift and Kubernetes.
+    operators.operatorframework.io/builder: operator-sdk-v1.42.3
+    operators.operatorframework.io/project_layout: go.kubebuilder.io/v4
+    repository: https://github.com/ansible/apme-operator
+    support: Ansible
+  name: apme-operator.v0.0.1
+  namespace: placeholder
+spec:
+  apiservicedefinitions: {}
+  customresourcedefinitions:
+    owned:
+    - description: Apme is a deployment of the APME Simple topology with managed or external Postgres and optional OpenShift Route or Kubernetes Ingress exposure.
+      displayName: APME
+      kind: Apme
+      name: apmes.apme.ansible.com
+      version: v1alpha1
+      resources:
+      - kind: Deployment
+        name: ""
+        version: apps/v1
+      - kind: StatefulSet
+        name: ""
+        version: apps/v1
+      - kind: PersistentVolumeClaim
+        name: ""
+        version: v1
+      - kind: Service
+        name: ""
+        version: v1
+      - kind: Route
+        name: ""
+        version: route.openshift.io/v1
+      - kind: Ingress
+        name: ""
+        version: networking.k8s.io/v1
+      - kind: NetworkPolicy
+        name: ""
+        version: networking.k8s.io/v1
+      - kind: Secret
+        name: ""
+        version: v1
+      - kind: ConfigMap
+        name: ""
+        version: v1
+      - kind: ServiceAccount
+        name: ""
+        version: v1
+      statusDescriptors:
+      - description: Conditions include Ready, Progressing, Degraded, and DatabaseReady.
+        displayName: Conditions
+        path: conditions
+        x-descriptors:
+        - urn:alm:descriptor:io.kubernetes.conditions
+      - description: Public UI or API URL when exposure is ready.
+        displayName: URL
+        path: url
+        x-descriptors:
+        - urn:alm:descriptor:org.w3:link
+  description: |
+    The APME Operator reconciles a namespaced `Apme` custom resource into the
+    Simple all-in-one APME topology with Postgres-only persistence (managed
+    StatefulSet or an external connection Secret), hardened operand pods,
+    NetworkPolicies, and optional OpenShift Route or Kubernetes Ingress
+    exposure.
+
+    On OpenShift pod security defaults stay SCC-managed; on vanilla Kubernetes
+    image-compatible numeric UID/GID/fsGroup defaults and `runAsNonRoot: true`
+    are applied. Route host suffix allowlisting can be configured on the
+    operator through `APME_ALLOWED_ROUTE_HOST_SUFFIXES` and custom Route TLS
+    certificates through `spec.exposure.route.tls.secretName`.
+  displayName: APME Operator
+  icon:
+  - base64data: PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTIiIGZpbGw9IiMzMzYiLz48L3N2Zz4=
+    mediatype: image/svg+xml
+  install:
+    spec:
+      clusterPermissions:
+      - rules: []
+        serviceAccountName: apme-operator-controller-manager
+      permissions:
+      - rules:
+        - apiGroups:
+          - ""
+          resources:
+          - configmaps
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+          - delete
+        - apiGroups:
+          - coordination.k8s.io
+          resources:
+          - leases
+          verbs:
+          - get
+          - list
+          - watch
+          - create
+          - update
+          - patch
+          - delete
+        - apiGroups:
+          - ""
+          resources:
+          - events
+          verbs:
+          - create
+          - patch
+        serviceAccountName: apme-operator-controller-manager
+    strategy: deployment
+  installModes:
+  - supported: false
+    type: OwnNamespace
+  - supported: false
+    type: SingleNamespace
+  - supported: false
+    type: MultiNamespace
+  - supported: true
+    type: AllNamespaces
+  keywords:
+  - ansible
+  - apme
+  - policy
+  - security
+  - evaluation
+  links:
+  - name: Documentation
+    url: https://github.com/ansible/apme-operator/blob/main/docs/user-guide.md
+  - name: Source Code
+    url: https://github.com/ansible/apme-operator
+  maintainers:
+  - email: ansible-project@redhat.com
+    name: Ansible Project
+  maturity: alpha
+  minKubeVersion: 1.31.0
+  provider:
+    name: Ansible
+    url: https://www.ansible.com
+  version: 0.0.1

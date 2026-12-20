@@ -30,6 +30,10 @@ spec:
     uiBaseURL: https://apme.apps.example.com
     route:
       enabled: true
+      # Optional custom Route certificate from a same-namespace TLS Secret
+      # (tls.crt/tls.key required, optional ca.crt; edge termination only).
+      # tls:
+      #   secretName: apme-route-tls
   abbenay:
     enabled: false
   # Optional existing PVC backed by a dedicated, quota-limited writable tmpfs.

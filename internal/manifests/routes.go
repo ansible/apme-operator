@@ -24,6 +24,15 @@ func routeUnstructured(name, component, host, svc, path string, d resolve.Desire
 			"insecureEdgeTerminationPolicy": d.RouteInsecureEdgeTerminationPolicy,
 		},
 	}
+	if tls, ok := spec["tls"].(map[string]interface{}); ok {
+		if d.RouteTLSCertificate != "" && d.RouteTLSKey != "" {
+			tls["certificate"] = d.RouteTLSCertificate
+			tls["key"] = d.RouteTLSKey
+		}
+		if d.RouteTLSCA != "" {
+			tls["caCertificate"] = d.RouteTLSCA
+		}
+	}
 	// Omit empty host so OpenShift can assign *.apps.<domain>.
 	if host != "" {
 		spec["host"] = host

@@ -25,3 +25,7 @@ go.work
 *.swp
 *.swo
 *~
+
+# Generated OLM bundle (created by make bundle / release workflow)
+/bundle/
+/bundle.Dockerfile

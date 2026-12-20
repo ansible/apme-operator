@@ -27,7 +27,8 @@ func TestDeploymentHardenedPodSecurity(t *testing.T) {
 	d := resolve.From(cr)
 	dep := Deployment(d, "checksum")
 	checkHardenedPodSpec(t, dep.Spec.Template.Spec)
-	checkVanillaPodSecurity(t, dep.Spec.Template.Spec, 1001)
+	checkNoContainerRunASOverrides(t, dep.Spec.Template.Spec)
+	checkVanillaPodSecurity(t, dep.Spec.Template.Spec)
 	if dep.Spec.Template.Spec.ServiceAccountName != d.Name {
 		t.Fatalf("serviceAccountName = %q, want %q", dep.Spec.Template.Spec.ServiceAccountName, d.Name)
 	}
@@ -56,7 +57,7 @@ func TestDeploymentDefaultAbbenaySecurityContext(t *testing.T) {
 	dep := Deployment(d, "checksum")
 	pod := dep.Spec.Template.Spec
 	checkHardenedPodSpec(t, pod)
-	checkVanillaPodSecurity(t, pod, 1001)
+	checkVanillaPodSecurity(t, pod)
 	abbenay := findContainer(t, pod.Containers, "abbenay")
 	if abbenay.Image != apmev1alpha1.DefaultAbbenayImage {
 		t.Fatalf("abbenay image = %q, want %q", abbenay.Image, apmev1alpha1.DefaultAbbenayImage)
@@ -87,7 +88,7 @@ func TestDeploymentCustomPluginImageSecurityContext(t *testing.T) {
 	dep := Deployment(d, "checksum")
 	pod := dep.Spec.Template.Spec
 	checkHardenedPodSpec(t, pod)
-	checkVanillaPodSecurity(t, pod, 1001)
+	checkVanillaPodSecurity(t, pod)
 	plugin := findContainer(t, pod.Containers, "plugin-orgpolicy")
 	if plugin.Image != pluginImage {
 		t.Fatalf("plugin image = %q, want %q", plugin.Image, pluginImage)
@@ -143,6 +144,81 @@ func TestDeploymentSecurityContextOverrides(t *testing.T) {
 	}
 }
 
+func TestDeploymentPluginSecurityContextOverride(t *testing.T) {
+	uid := int64(2002)
+	gid := int64(2003)
+	nonRoot := false
+	cr := &apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default"},
+		Spec: apmev1alpha1.ApmeSpec{
+			Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "https://apme.apps.example.com"},
+			Plugins: []apmev1alpha1.PluginSpec{
+				{
+					Name:  "custom",
+					Image: "registry.example/team/apme-plugin-custom:1.0",
+					SecurityContext: &apmev1alpha1.ContainerSecurityContextSpec{
+						RunAsUser:    &uid,
+						RunAsGroup:   &gid,
+						RunAsNonRoot: &nonRoot,
+					},
+				},
+				{Name: "inherits", Image: "registry.example/team/apme-plugin-inherits:1.0"},
+			},
+		},
+	}
+
+	vanillaPod := Deployment(resolve.From(cr), "checksum").Spec.Template.Spec
+	checkHardenedPodSpec(t, vanillaPod)
+	checkVanillaPodSecurity(t, vanillaPod)
+	custom := findContainer(t, vanillaPod.Containers, "plugin-custom")
+	if custom.SecurityContext.RunAsUser == nil || *custom.SecurityContext.RunAsUser != uid {
+		t.Fatalf("plugin-custom runAsUser = %v, want %d", custom.SecurityContext.RunAsUser, uid)
+	}
+	if custom.SecurityContext.RunAsGroup == nil || *custom.SecurityContext.RunAsGroup != gid {
+		t.Fatalf("plugin-custom runAsGroup = %v, want %d", custom.SecurityContext.RunAsGroup, gid)
+	}
+	if custom.SecurityContext.RunAsNonRoot == nil || *custom.SecurityContext.RunAsNonRoot {
+		t.Fatalf("plugin-custom runAsNonRoot = %v, want false override", custom.SecurityContext.RunAsNonRoot)
+	}
+	inherits := findContainer(t, vanillaPod.Containers, "plugin-inherits")
+	checkContainerInheritsRunAs(t, *inherits)
+	for _, name := range []string{"engine", "native", "gateway"} {
+		checkContainerInheritsRunAs(t, *findContainer(t, vanillaPod.Containers, name))
+	}
+
+	ocpPod := Deployment(resolve.FromWithOptions(cr, resolve.Options{OpenShift: true}), "checksum").Spec.Template.Spec
+	checkHardenedPodSpec(t, ocpPod)
+	checkOpenShiftPodSecurity(t, ocpPod)
+	ocpCustom := findContainer(t, ocpPod.Containers, "plugin-custom")
+	if ocpCustom.SecurityContext.RunAsUser == nil || *ocpCustom.SecurityContext.RunAsUser != uid ||
+		ocpCustom.SecurityContext.RunAsGroup == nil || *ocpCustom.SecurityContext.RunAsGroup != gid ||
+		ocpCustom.SecurityContext.RunAsNonRoot == nil || *ocpCustom.SecurityContext.RunAsNonRoot {
+		t.Fatalf("OpenShift explicit plugin override lost: %+v", ocpCustom.SecurityContext)
+	}
+	ocpInherits := findContainer(t, ocpPod.Containers, "plugin-inherits")
+	if ocpInherits.SecurityContext.RunAsUser != nil || ocpInherits.SecurityContext.RunAsGroup != nil || ocpInherits.SecurityContext.RunAsNonRoot != nil {
+		t.Fatalf("OpenShift plugin without override must stay SCC-managed: %+v", ocpInherits.SecurityContext)
+	}
+}
+
+func checkContainerInheritsRunAs(t *testing.T, c corev1.Container) {
+	t.Helper()
+	sc := c.SecurityContext
+	if sc == nil {
+		t.Fatalf("container %s has nil SecurityContext", c.Name)
+	}
+	if sc.RunAsUser != nil || sc.RunAsGroup != nil || sc.RunAsNonRoot != nil {
+		t.Fatalf("container %s must inherit pod-level runAs fields or SCC, got %+v", c.Name, sc)
+	}
+}
+
+func checkNoContainerRunASOverrides(t *testing.T, pod corev1.PodSpec) {
+	t.Helper()
+	for _, c := range append(append([]corev1.Container{}, pod.InitContainers...), pod.Containers...) {
+		checkContainerInheritsRunAs(t, c)
+	}
+}
+
 func findContainer(t *testing.T, containers []corev1.Container, name string) *corev1.Container {
 	t.Helper()
 	for i := range containers {
@@ -172,8 +248,9 @@ func checkHardenedPodSpec(t *testing.T, pod corev1.PodSpec) {
 	}
 }
 
-func checkVanillaPodSecurity(t *testing.T, pod corev1.PodSpec, uid int64) {
+func checkVanillaPodSecurity(t *testing.T, pod corev1.PodSpec) {
 	t.Helper()
+	const uid int64 = 1001
 	sc := pod.SecurityContext
 	if sc == nil {
 		t.Fatal("nil pod SecurityContext")
@@ -208,12 +285,6 @@ func validateHardenedContainer(c corev1.Container) error {
 		return fmt.Errorf("nil SecurityContext")
 	}
 	sc := c.SecurityContext
-	if sc.RunAsNonRoot != nil {
-		return fmt.Errorf("container runAsNonRoot must not be forced; use pod-level securityContext or SCC")
-	}
-	if sc.RunAsUser != nil {
-		return fmt.Errorf("container runAsUser must not be forced; use pod-level securityContext or SCC")
-	}
 	if sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation {
 		return fmt.Errorf("allowPrivilegeEscalation must be false")
 	}

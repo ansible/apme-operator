@@ -42,8 +42,31 @@ ClusterRole rule near the end of `config/rbac/role.yaml`).
 * Validate `plugins[].image` and other image fields against an allowlist when the
   operator is run with `APME_ALLOWED_REGISTRIES` (env). If unset, behavior is
   unchanged for compatibility. See `internal/resolve/desired.go`.
+* Restrict managed OpenShift Route hosts with
+  `--allowed-route-host-suffixes` or `APME_ALLOWED_ROUTE_HOST_SUFFIXES`
+  (comma-separated DNS suffixes, e.g. `apps.example.com`). A host must equal a
+  suffix or end with `.<suffix>`. Empty/unset preserves compatibility (any
+  valid DNS host allowed). A tenant-controlled host outside the allowlist fails
+  with `Degraded=True`/`Ready=False` reason `RouteHostNotAllowed`. This bounds
+  the custom-host permission granted to the operator: a namespace `edit` tenant
+  can still create a Route in its own namespace, but the operator refuses to
+  request an out-of-policy host on its behalf.
+* Route TLS certificates can be supplied via
+  `spec.exposure.route.tls.secretName` (user-owned same-namespace Secret;
+  validated PEM `tls.crt`/`tls.key`, optional `ca.crt`; edge termination only).
+  The operator reads the Secret but never adopts or deletes it. The certificate
+  and key are copied into the managed Route `spec.tls` fields, so principals
+  with Route read access in that namespace (for example namespace `view`) can
+  read them; use this option only where that visibility is acceptable.
+* Managed Route/Ingress exposure rejects non-default origin ports so a tenant
+  cannot expect the operator to front arbitrary services; custom ports require
+  disabling managed exposure and using an external proxy.
 * To disable aggregation on OLMv0, set `OLMConfig` disablement per RHSB guidance
   or grant `Apme` access via explicit `RoleBinding` instead of relying on
   aggregated `edit`.
 * OLMv1 (File-Based Catalog, `ClusterExtension`) does not aggregate and is not
-  affected; it is the long-term path (OCP 4.18+).
+  affected; it is the long-term path (OCP 4.18+). See
+  [OLM installation](olm-install.md) for bundle/catalog images and examples.
+* Release artifacts include `ghcr.io/ansible/apme-operator-bundle:vX.Y.Z` and
+  `ghcr.io/ansible/apme-operator-catalog:vX.Y.Z` (plus Quay mirrors when
+  release credentials are configured).

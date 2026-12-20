@@ -82,6 +82,7 @@ CRDs only: `make install`. Tear down: delete the `Apme` CR (owned objects GC), t
 | [Development](docs/development.md) | Prerequisites, make targets, layout, tests |
 | [Contributing](CONTRIBUTING.md) | PR workflow and quality gates |
 | [Security](.github/SECURITY.md) | Vulnerability reporting |
+| [OLM installation](docs/olm-install.md) | OLM bundle/catalog images, `ClusterExtension`, and `operator-sdk run bundle` |
 | [OLM permissions](docs/olm-permissions.md) | OLM aggregation and tenant isolation considerations |
 
 ## Contributing

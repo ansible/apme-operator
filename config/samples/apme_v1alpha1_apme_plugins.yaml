@@ -16,6 +16,13 @@ spec:
       # port: 50100  # optional; omit for auto-assign in 50100–50199
       # configMapRef:
       #   name: orgpolicy-data  # mounted read-only at /etc/apme-plugin
+      # Optional container-level overrides for this plugin only (fsGroup is
+      # pod-level only via spec.securityContext). Unset fields inherit pod
+      # defaults on vanilla Kubernetes or stay SCC-managed on OpenShift.
+      # securityContext:
+      #   runAsUser: 2000
+      #   runAsGroup: 2000
+      #   runAsNonRoot: true
   exposure:
     # Browser origin of the RHDH Local UI; also selects the Route hostname.
     uiBaseURL: https://apme.apps.example.com

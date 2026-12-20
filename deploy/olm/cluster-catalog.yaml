@@ -1,0 +1,11 @@
+apiVersion: olm.operatorframework.io/v1
+kind: ClusterCatalog
+metadata:
+  name: apme-catalog
+spec:
+  source:
+    type: Image
+    image:
+      # Replace with the release version to install.
+      ref: ghcr.io/ansible/apme-operator-catalog:v0.1.0
+      pollIntervalMinutes: 10
