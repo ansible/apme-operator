@@ -225,7 +225,7 @@ func TestStatefulSetReadinessProbeIsExec(t *testing.T) {
 	if probe == nil || probe.Exec == nil {
 		t.Fatalf("readiness probe must use exec so NetworkPolicy cannot block kubelet probes: %+v", probe)
 	}
-	if len(probe.Exec.Command) == 0 || probe.Exec.Command[0] != "/usr/bin/pg_isready" {
+	if len(probe.Exec.Command) == 0 || probe.Exec.Command[0] != "pg_isready" {
 		t.Fatalf("readiness probe command = %v", probe.Exec.Command)
 	}
 }

@@ -219,3 +219,21 @@ func ValidateHardenedContainer(c corev1.Container) error {
 	}
 	return nil
 }
+
+func TestBuiltInTCPProbesUseLoopbackExec(t *testing.T) {
+	d := resolve.Desired{Registry: "quay.io/ansible", Version: "test"}
+	for _, c := range []corev1.Container{Engine(d), Native(d), OPA(d), Ansible(d), Gitleaks(d), CollectionHealth(d), DepAudit(d), GalaxyProxy(d)} {
+		for name, probe := range map[string]*corev1.Probe{"readiness": c.ReadinessProbe, "liveness": c.LivenessProbe} {
+			if probe == nil || probe.Exec == nil {
+				t.Fatalf("container %s %s probe must use loopback exec: %+v", c.Name, name, probe)
+			}
+			if probe.TCPSocket != nil {
+				t.Fatalf("container %s %s probe must not use TCPSocket under restrictive NetworkPolicy", c.Name, name)
+			}
+		}
+	}
+	plugin := Plugin(d, resolve.ResolvedPlugin{Name: "orgpolicy", Image: "example/plugin:1", Port: 50100})
+	if plugin.ReadinessProbe == nil || plugin.ReadinessProbe.TCPSocket == nil {
+		t.Fatalf("custom plugin probe remains TCP (image may not have a shell): %+v", plugin.ReadinessProbe)
+	}
+}

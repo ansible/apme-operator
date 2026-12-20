@@ -113,10 +113,10 @@ func wrapRouteApplyErr(err error, customHost string) error {
 		return err
 	}
 	msg := strings.ToLower(err.Error())
-	if customHost != "" || strings.Contains(msg, "custom-host") {
+	if strings.Contains(msg, "custom-host") || strings.Contains(msg, "set the host") || strings.Contains(msg, "host field") {
 		return &routePermissionError{err: err}
 	}
-	return fmt.Errorf("forbidden managing OpenShift Route (check ClusterRole for route.openshift.io/routes): %w", err)
+	return fmt.Errorf("forbidden managing OpenShift Route %q (check ClusterRole for route.openshift.io/routes): %w", customHost, err)
 }
 
 func (r *ApmeReconciler) applyOrRecreateRoute(ctx context.Context, owner *apmev1alpha1.Apme, desired *unstructured.Unstructured) error {

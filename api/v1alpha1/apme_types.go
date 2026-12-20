@@ -244,7 +244,7 @@ type PostgresSpec struct {
 	SecurityContext SecurityContextSpec `json:"securityContext,omitempty"`
 	// TLS configures server certificates for managed Postgres.
 	// Certificate-validated TLS is always enabled in Managed mode so the
-	// Gateway can use sslmode=verify-full against the in-cluster Service DNS name.
+	// Gateway can use ssl=verify-full against the in-cluster Service DNS name.
 	// +optional
 	TLS PostgresTLSSpec `json:"tls,omitempty"`
 }

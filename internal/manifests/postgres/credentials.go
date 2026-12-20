@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // CredentialsHashAnnotation records a digest of the operator-generated managed
@@ -48,4 +50,38 @@ func CredentialsHashValues(username, password, database, databaseURL string) (st
 		_, _ = h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func secretValue(sec *corev1.Secret, key string) (string, error) {
+	if sec == nil {
+		return "", fmt.Errorf("missing secret")
+	}
+	if v, ok := sec.Data[key]; ok && len(v) > 0 {
+		return string(v), nil
+	}
+	if v := sec.StringData[key]; v != "" {
+		return v, nil
+	}
+	return "", fmt.Errorf("secret %q must contain a non-empty %q", sec.Name, key)
+}
+
+// CredentialsHash returns the digest for an existing managed credentials Secret.
+func CredentialsHash(sec *corev1.Secret) (string, error) {
+	username, err := secretValue(sec, "username")
+	if err != nil {
+		return "", err
+	}
+	password, err := secretValue(sec, "password")
+	if err != nil {
+		return "", err
+	}
+	database, err := secretValue(sec, "database")
+	if err != nil {
+		return "", err
+	}
+	databaseURL, err := secretValue(sec, "database-url")
+	if err != nil {
+		return "", err
+	}
+	return CredentialsHashValues(username, password, database, databaseURL)
 }

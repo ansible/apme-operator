@@ -448,6 +448,66 @@ var _ = Describe("Vanilla Kubernetes and OpenShift parity", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("password must match"))
+
+		By("restoring original credentials and re-stamping a stripped secret annotation")
+		Expect(k8sClient.Get(ctx, secretKey, secret)).To(Succeed())
+		secret.Data["password"] = []byte(oldPassword)
+		secret.Data["database-url"] = []byte(oldURL)
+		delete(secret.Annotations, postgres.CredentialsHashAnnotation)
+		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+		reconcileN(ctx, r, nn, 1)
+		Expect(k8sClient.Get(ctx, secretKey, secret)).To(Succeed())
+		Expect(secret.Annotations).To(HaveKey(postgres.CredentialsHashAnnotation))
+
+		By("rejecting credential edits even if the secret annotation is removed")
+		secret.Data["password"] = []byte(newPassword)
+		secret.Data["database-url"] = []byte(strings.Replace(oldURL, ":"+oldPassword+"@", ":"+newPassword+"@", 1))
+		delete(secret.Annotations, postgres.CredentialsHashAnnotation)
+		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("operator-owned and immutable"))
+	})
+
+	It("surfaces managed Postgres pod failures in DatabaseReady and Degraded", func() {
+		nn := types.NamespacedName{Name: "apme-pg-diag", Namespace: "default"}
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec:       apmev1alpha1.ApmeSpec{Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-pg-diag.example.com"}},
+		}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		r := newReconciler()
+		reconcileN(ctx, r, nn, 1)
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
+		dep.Status.ObservedGeneration = dep.Generation
+		dep.Status.Replicas = 1
+		dep.Status.UpdatedReplicas = 1
+		dep.Status.ReadyReplicas = 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		sts := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, sts)).To(Succeed())
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name + "-postgres-0", Namespace: nn.Namespace, Labels: sts.Spec.Selector.MatchLabels},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "postgres", Image: apmev1alpha1.DefaultPostgresImage}}},
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name: "postgres",
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+				Reason:  "ImagePullBackOff",
+				Message: "Back-off pulling Postgres image",
+			}},
+		}}
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		markPVCsBound(nn)
+		reconcileN(ctx, r, nn, 1)
+		got := &apmev1alpha1.Apme{}
+		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
+		Expect(statusConditionOf(got, "DatabaseReady").Status).To(Equal(metav1.ConditionFalse))
+		Expect(statusConditionOf(got, "DatabaseReady").Message).To(ContainSubstring("ImagePullBackOff"))
+		Expect(statusConditionOf(got, "Degraded").Reason).To(Equal(reasonImagePull))
+		Expect(statusConditionOf(got, "Ready").Message).To(ContainSubstring("ImagePullBackOff"))
 	})
 })
 

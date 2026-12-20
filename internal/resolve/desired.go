@@ -260,10 +260,6 @@ type Desired struct {
 	ExternalDBCAConfigMap string
 	ExternalDBCAKey       string
 
-	// OpenShift records platform capability detection for manifest differences
-	// that must preserve OpenShift behavior (for example NetworkPolicy ports).
-	OpenShift bool
-
 	// PodSecurityContext and PostgresSecurityContext are resolved pod-level
 	// security contexts. On OpenShift defaults are unset for SCC ranges; explicit
 	// CR values are still honored.
@@ -314,7 +310,6 @@ func From(cr *apmev1alpha1.Apme) Desired {
 func FromWithOptions(cr *apmev1alpha1.Apme, opts Options) Desired {
 	d := Desired{
 		Name:                 cr.Name,
-		OpenShift:            opts.OpenShift,
 		Namespace:            cr.Namespace,
 		ProxyAdminTokenName:  cr.Name + "-proxy-admin",
 		ProxyAdminTokenKey:   "token",
@@ -569,7 +564,7 @@ func ValidateExternalDatabaseURL(raw string) error {
 	return nil
 }
 
-// ValidateStorageSizes rejects non-positive explicit storage sizes.
+// ValidateStorageSizes rejects negative explicit storage sizes (zero uses defaults).
 func ValidateStorageSizes(d Desired) error {
 	check := func(field string, q resource.Quantity) error {
 		if q.Sign() <= 0 {

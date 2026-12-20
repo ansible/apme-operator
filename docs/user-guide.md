@@ -378,7 +378,7 @@ Storage size and storage class changes are reconciled without leaving an opaque 
 
 ### Managed (default)
 
-Leave `spec.database.connectionSecretRef` unset. The operator creates a single-replica Postgres StatefulSet, Service, credentials Secret, TLS Secret, SSL ConfigMap, PVC, and NetworkPolicy. Managed Postgres always serves TLS so the Gateway can connect with `sslmode=verify-full` to the in-cluster Service DNS name.
+Leave `spec.database.connectionSecretRef` unset. The operator creates a single-replica Postgres StatefulSet, Service, credentials Secret, TLS Secret, SSL ConfigMap, PVC, and NetworkPolicy. Managed Postgres always serves TLS so the Gateway can connect with `ssl=verify-full` to the in-cluster Service DNS name.
 
 The operator-owned `{name}-postgres` Secret must contain non-empty `username`, `password`, `database`, and `database-url` keys and be controlled by the `Apme` instance; a same-named unowned Secret causes a collision error instead of being adopted or modified. The credential fields must agree with `database-url`.
 
@@ -471,7 +471,7 @@ remains; delete those objects yourself if you no longer need them.
 
 - **Route (OpenShift, primary):** opt-in — `spec.exposure.route.enabled` defaults false because the UI/API browser origin is explicit. When enabled, the Route host is derived from `exposure.uiBaseURL` (or `exposure.apiBaseURL` when headless) and requires an HTTPS origin with a DNS hostname. Setting that host requires the operator ServiceAccount to have `create` on `route.openshift.io/routes/custom-host` (included in the bundled ClusterRole). If that permission is missing, status sets `Degraded=True` with reason `RoutePermissionDenied`. If the Route API is not served by the cluster (for example vanilla Kubernetes), enabling Route fails with `Degraded=True` and `Ready=False` reason `RouteAPINotAvailable` telling you to enable Ingress or disable Route; it never silently succeeds. Route admission waits for the router's `Admitted=True` condition and reports the router's failure reason/message when it is not admitted.
 - Disabling Routes (`enabled: false`) or turning off `components.ui` deletes only Routes owned by the `Apme` CR; a disabled Ingress is deleted the same way. Changing the active origin hostname recreates owned Routes so the new host converges without manual deletion.
-- **Ingress (vanilla Kubernetes):** set `spec.exposure.ingress.enabled: true` plus `className` / annotations / `tlsSecretName` as needed. The Ingress host follows the active origin hostname; an IP origin produces a hostless Ingress. The operator waits for the Ingress controller to populate `status.loadBalancer` before setting `Ready=True` and `status.url`; if it never gets an address the `Ready`/`Progressing` message says the Ingress is not served yet. A `className` must match an installed controller or be left empty only when the cluster has a default IngressClass.
+- **Ingress (vanilla Kubernetes):** set `spec.exposure.ingress.enabled: true` plus `className` / annotations / `tlsSecretName` as needed. The Ingress host follows the active origin hostname; an IP origin produces a hostless Ingress. The operator waits for the Ingress controller to populate `status.loadBalancer` before setting `Ready=True` and `status.url`; if it never gets an address the `Ready`/`Progressing` message says the Ingress is not served yet. Controllers that do not publish a LoadBalancer/address (some NodePort/hostPort setups) will stay not-ready; use a controller that publishes status or an external proxy. A `className` must match an installed controller or be left empty only when the cluster has a default IngressClass.
 
 Status surfaces a public URL when ready:
 
@@ -479,7 +479,7 @@ Status surfaces a public URL when ready:
 kubectl get apme apme -n apme -o jsonpath='{.status.url}{"\n"}'
 ```
 
-Conditions include `Ready`, `Progressing`, `Degraded`, and `DatabaseReady`. Columns: `kubectl get apme`. `Degraded` reasons include `ImagePullError`, `WorkloadError`, `StoragePending`, `StorageLost`, `RoutePermissionDenied`, `RouteAPINotAvailable`, `LeftoverManagedPostgres`, and `ReconcileError`.
+Conditions include `Ready`, `Progressing`, `Degraded`, and `DatabaseReady`. Columns: `kubectl get apme`. `Degraded` reasons include `ImagePullError`, `WorkloadError`, `StoragePending`, `StorageLost`, `StorageError`, `DatabaseError`, `RoutePermissionDenied`, `RouteAPINotAvailable`, `LeftoverManagedPostgres`, and `ReconcileError`.
 
 ## Vanilla Kubernetes (non-OpenShift)
 
@@ -509,7 +509,7 @@ kubectl apply -n apme -f config/samples/apme_v1alpha1_apme_ingress.yaml
 kubectl get apme -n apme
 ```
 
-See [`config/samples/apme_v1alpha1_apme_ingress.yaml`](../config/samples/apme_v1alpha1_apme_ingress.yaml) for a complete Ingress CR with TLS/class/annotation notes and commented security-context overrides.
+See [`config/samples/apme_v1alpha1_apme_ingress.yaml`](../config/samples/apme_v1alpha1_apme_ingress.yaml) for a complete Ingress CR with TLS/class/annotation notes and commented security-context overrides. Built-in container probes use loopback `exec` probes (and the managed Postgres readiness probe runs `pg_isready`) so the default NetworkPolicy only needs to admit Gateway :8080 and UI :8081; custom plugin sidecars still use a TCP probe, and clusters whose CNI enforces NetworkPolicy on kubelet probes should account for that port.
 
 ### Troubleshooting matrix
 
@@ -519,10 +519,10 @@ See [`config/samples/apme_v1alpha1_apme_ingress.yaml`](../config/samples/apme_v1
 | `Degraded=True` `RoutePermissionDenied` | missing `routes/custom-host` permission | Grant the operator SA `create` on `route.openshift.io/routes/custom-host` (bundled ClusterRole) or disable Route |
 | `Ready=False` with Route admission message | `Route ... was not admitted: HostAlreadyClaimed: ...` | Change the origin hostname or remove the conflicting Route; ensure host is under the router domain and DNS/certificate cover it |
 | `Ready=False` with Ingress message | `Ingress ... is not served yet (no load balancer address)` | Install/enable an Ingress controller, set `exposure.ingress.className` or cluster default IngressClass, and check Ingress events |
-| `Degraded=True` `StoragePending` / `StorageLost` | `PVC ... is Pending` / `is Lost` | Check `kubectl get sc,pvc -n <ns>`; configure `storageClass`/default StorageClass; verify CSI provisioning; delete/recreate Lost PVC |
+| `Degraded=True` `StoragePending` / `StorageLost` / `StorageError` | `PVC ... is Pending` / `is Lost` / unreadable | Check `kubectl get sc,pvc -n <ns>`; configure `storageClass`/default StorageClass; verify CSI provisioning; delete/recreate Lost PVC |
 | `Degraded=True` `ImagePullError` | `ImagePullBackOff: <image>` | Fix image/registry/tag; configure `image.pullSecrets`/mirror registry |
 | `Degraded=True` `WorkloadError` | `Deployment ... ReplicaFailure ... PodSecurity ...` / `CreateContainerConfigError` / `CrashLoopBackOff` / `FailedMount` / event | Read the condition message and `kubectl describe pod -n <ns>`; fix PSA labels/securityContext, missing Secret/ConfigMap, or volume/storage |
-| `DatabaseReady=False` external | external secret missing/being deleted/invalid URL/CA bundle invalid or Gateway not ready | Create/fix the Secret -> `postgresql+asyncpg://` URL, fix CA ConfigMap PEM, check Gateway pod |
+| `DatabaseReady=False` / `Degraded=True` `DatabaseError` | external secret missing/being deleted/invalid URL/CA bundle invalid or Gateway not ready | Create/fix the Secret -> `postgresql+asyncpg://` URL, fix CA ConfigMap PEM, check Gateway pod |
 | `Degraded=True` with managed credentials modified | `managed Postgres credentials secret ... was modified` | Restore original operator-managed credential values or delete managed StatefulSet/PVC to recreate DB |
 | `Degraded=True` `LeftoverManagedPostgres` | managed Postgres objects remain after switching to external DB | Delete leftover managed Postgres objects or switch back to managed |
 

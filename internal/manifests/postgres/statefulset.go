@@ -184,7 +184,7 @@ func StatefulSet(d resolve.Desired, checksum ...string) *appsv1.StatefulSet {
 						Resources: d.PostgresResources,
 						ReadinessProbe: &corev1.Probe{
 							ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
-								Command: []string{"/usr/bin/pg_isready", "-h", "127.0.0.1", "-p", "5432"},
+								Command: []string{"pg_isready", "-h", "127.0.0.1", "-p", "5432"},
 							}},
 							PeriodSeconds: 10,
 						},

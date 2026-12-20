@@ -21,6 +21,22 @@ func tcpProbe(port int32, delay, period int32) *corev1.Probe {
 	}
 }
 
+// localTCPProbe checks a loopback listener from inside the container. Unlike a
+// kubelet TCPSocket probe it uses pod loopback, so NetworkPolicies that restrict
+// node-to-pod probe traffic do not disrupt health checks. The built-in APME
+// images include /usr/bin/bash with /dev/tcp support.
+func localTCPProbe(port int32, delay, period int32) *corev1.Probe {
+	return &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			Exec: &corev1.ExecAction{
+				Command: []string{"/usr/bin/bash", "-c", fmt.Sprintf("exec 3<>/dev/tcp/127.0.0.1/%d", port)},
+			},
+		},
+		InitialDelaySeconds: delay,
+		PeriodSeconds:       period,
+	}
+}
+
 func httpProbe(path, port string, delay, period int32) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
@@ -106,8 +122,8 @@ func Engine(d resolve.Desired) corev1.Container {
 		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(e, d),
 		Ports:           []corev1.ContainerPort{{Name: "grpc", ContainerPort: 50051}},
-		ReadinessProbe:  tcpProbe(50051, 5, 10),
-		LivenessProbe:   tcpProbe(50051, 15, 30),
+		ReadinessProbe:  localTCPProbe(50051, 5, 10),
+		LivenessProbe:   localTCPProbe(50051, 15, 30),
 		VolumeMounts:    mounts,
 		Resources:       resources(d),
 	}
@@ -121,8 +137,8 @@ func Native(d resolve.Desired) corev1.Container {
 		ImagePullPolicy: pull(d),
 		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_NATIVE_VALIDATOR_LISTEN", "0.0.0.0:50055"), d),
-		ReadinessProbe:  tcpProbe(50055, 5, 10),
-		LivenessProbe:   tcpProbe(50055, 15, 30),
+		ReadinessProbe:  localTCPProbe(50055, 5, 10),
+		LivenessProbe:   localTCPProbe(50055, 15, 30),
 		Resources:       resources(d),
 	}
 }
@@ -135,8 +151,8 @@ func OPA(d resolve.Desired) corev1.Container {
 		ImagePullPolicy: pull(d),
 		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_OPA_VALIDATOR_LISTEN", "0.0.0.0:50054"), d),
-		ReadinessProbe:  tcpProbe(50054, 5, 10),
-		LivenessProbe:   tcpProbe(50054, 15, 30),
+		ReadinessProbe:  localTCPProbe(50054, 5, 10),
+		LivenessProbe:   localTCPProbe(50054, 15, 30),
 		Resources:       resources(d),
 	}
 }
@@ -153,8 +169,8 @@ func Ansible(d resolve.Desired) corev1.Container {
 			"APME_ANSIBLE_VALIDATOR_LISTEN", "0.0.0.0:50053",
 			"APME_GALAXY_PROXY_URL", "http://127.0.0.1:8765",
 		), d),
-		ReadinessProbe: tcpProbe(50053, 5, 10),
-		LivenessProbe:  tcpProbe(50053, 15, 30),
+		ReadinessProbe: localTCPProbe(50053, 5, 10),
+		LivenessProbe:  localTCPProbe(50053, 15, 30),
 		VolumeMounts:   []corev1.VolumeMount{{Name: "sessions", MountPath: "/sessions", ReadOnly: ro}},
 		Resources:      resources(d),
 	}
@@ -168,8 +184,8 @@ func Gitleaks(d resolve.Desired) corev1.Container {
 		ImagePullPolicy: pull(d),
 		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_GITLEAKS_VALIDATOR_LISTEN", "0.0.0.0:50056"), d),
-		ReadinessProbe:  tcpProbe(50056, 5, 10),
-		LivenessProbe:   tcpProbe(50056, 15, 30),
+		ReadinessProbe:  localTCPProbe(50056, 5, 10),
+		LivenessProbe:   localTCPProbe(50056, 15, 30),
 		Resources:       resources(d),
 	}
 }
@@ -183,8 +199,8 @@ func CollectionHealth(d resolve.Desired) corev1.Container {
 		ImagePullPolicy: pull(d),
 		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_COLLECTION_HEALTH_VALIDATOR_LISTEN", "0.0.0.0:50058"), d),
-		ReadinessProbe:  tcpProbe(50058, 5, 10),
-		LivenessProbe:   tcpProbe(50058, 15, 30),
+		ReadinessProbe:  localTCPProbe(50058, 5, 10),
+		LivenessProbe:   localTCPProbe(50058, 15, 30),
 		VolumeMounts:    []corev1.VolumeMount{{Name: "sessions", MountPath: "/sessions", ReadOnly: ro}},
 		Resources:       resources(d),
 	}
@@ -199,8 +215,8 @@ func DepAudit(d resolve.Desired) corev1.Container {
 		ImagePullPolicy: pull(d),
 		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(env("APME_DEP_AUDIT_VALIDATOR_LISTEN", "0.0.0.0:50059"), d),
-		ReadinessProbe:  tcpProbe(50059, 5, 10),
-		LivenessProbe:   tcpProbe(50059, 15, 30),
+		ReadinessProbe:  localTCPProbe(50059, 5, 10),
+		LivenessProbe:   localTCPProbe(50059, 15, 30),
 		VolumeMounts:    []corev1.VolumeMount{{Name: "sessions", MountPath: "/sessions", ReadOnly: ro}},
 		Resources:       resources(d),
 	}
@@ -256,8 +272,8 @@ func GalaxyProxy(d resolve.Desired) corev1.Container {
 		ImagePullPolicy: pull(d),
 		SecurityContext: HardenedSecurityContext(),
 		Env:             withProxy(e, d),
-		ReadinessProbe:  tcpProbe(8765, 5, 10),
-		LivenessProbe:   tcpProbe(8765, 10, 30),
+		ReadinessProbe:  localTCPProbe(8765, 5, 10),
+		LivenessProbe:   localTCPProbe(8765, 10, 30),
 		VolumeMounts:    mounts,
 		Resources:       resources(d),
 	}
@@ -318,7 +334,7 @@ func Gateway(d resolve.Desired) corev1.Container {
 		// Managed or external Postgres with a CA bundle: trust the DB CA while keeping
 		// system CAs via the init-built bundle.
 		// SSL_CERT_FILE covers outbound HTTPS; PGSSLROOTCERT is what asyncpg/libpq use for
-		// sslmode=verify-full (SSL_CERT_FILE alone is ignored and asyncpg falls back to
+		// ssl=verify-full (SSL_CERT_FILE alone is ignored and asyncpg falls back to
 		// ~/.postgresql/root.crt, which does not exist in the Gateway image).
 		caBundle := "/etc/apme/db-ca/ca-bundle.crt"
 		e = append(e,
@@ -414,7 +430,7 @@ func Abbenay(d resolve.Desired) corev1.Container {
 }
 
 // InitDBCABundle merges the system CA bundle with the managed Postgres CA so
-// Gateway can use sslmode=verify-full without breaking outbound HTTPS trust.
+// Gateway can use ssl=verify-full without breaking outbound HTTPS trust.
 func InitDBCABundle(d resolve.Desired) corev1.Container {
 	// Use cat (not cp): system CA bundles are mode 0444, and cp preserves that,
 	// which makes the subsequent append fail and leaves a read-only file that

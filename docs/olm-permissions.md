@@ -32,7 +32,7 @@ defaults live in `internal/manifests/containers/security.go` and
 
 Operator images are taken from `spec.image.registry`, `spec.version`,
 `spec.database.postgres.image`, `spec.abbenay.image`, and `spec.plugins[].image`
-(`api/v1alpha1/apme_types.go:88-91`, `internal/resolve/desired.go:282`). A tenant
+(see `api/v1alpha1/apme_types.go` and `internal/resolve/desired.go`). A tenant
 with `edit` can already `create` arbitrary `Deployment`s, so this does not expand
 privilege beyond `edit` except for `route.openshift.io/custom-host` (generated
 ClusterRole rule near the end of `config/rbac/role.yaml`).

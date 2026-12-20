@@ -99,7 +99,7 @@ func (r *ApmeReconciler) workloadIssue(ctx context.Context, namespace string, se
 					if img == "" {
 						img = cs.Image
 					}
-					return fmt.Sprintf("container %q in pod %q: %s: %s", cs.Name, pod.Name, detail, img), true, reasonWorkload
+					return fmt.Sprintf("container %q in pod %q: %s: %s", cs.Name, pod.Name, detail, img), true, reasonImagePull
 				}
 				return fmt.Sprintf("container %q in pod %q: %s", cs.Name, pod.Name, detail), false, reasonWorkload
 			}
@@ -132,6 +132,12 @@ func (r *ApmeReconciler) podEventIssue(ctx context.Context, pod *corev1.Pod) str
 			continue
 		}
 		if ev.InvolvedObject.Kind != "" && ev.InvolvedObject.Kind != "Pod" {
+			continue
+		}
+		if pod.UID != "" && ev.InvolvedObject.UID != "" && ev.InvolvedObject.UID != pod.UID {
+			continue
+		}
+		if !pod.CreationTimestamp.IsZero() && eventTime(*ev).Before(pod.CreationTimestamp.Time) {
 			continue
 		}
 		if ev.Type != corev1.EventTypeWarning && !isActionableEventReason(ev.Reason) {

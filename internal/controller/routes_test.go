@@ -294,6 +294,13 @@ func TestWrapRouteApplyErrForbidden(t *testing.T) {
 	), "")
 	g.Expect(isRoutePermissionErr(plain)).To(BeFalse())
 	g.Expect(plain.Error()).To(ContainSubstring("route.openshift.io/routes"))
+
+	plainWithHost := wrapRouteApplyErr(apierrors.NewForbidden(
+		schema.GroupResource{Group: "route.openshift.io", Resource: "routes"},
+		"",
+		nil,
+	), "apme.apps.example.com")
+	g.Expect(isRoutePermissionErr(plainWithHost)).To(BeFalse())
 }
 
 func TestApplyOrRecreateRoutePreservesAssignedHost(t *testing.T) {

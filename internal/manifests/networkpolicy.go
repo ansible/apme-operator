@@ -19,36 +19,17 @@ func labelSelector(m map[string]string) metav1.LabelSelector {
 	return metav1.LabelSelector{MatchLabels: m}
 }
 
-// APMENetworkPolicy allows ingress to Gateway/UI and the container probe ports.
-// Probe ports must be reachable from the node/kubelet on CNIs that enforce
-// NetworkPolicy for node-to-pod traffic. Sources remain unrestricted as before
-// for Gateway/UI exposure; the additional ports only match in-pod listeners and
-// loopback-facing validators/plugin sidecars.
+// APMENetworkPolicy allows ingress only to Gateway :8080 and UI :8081.
+// Internal container probes use loopback exec probes so probe traffic does not
+// need NetworkPolicy ingress holes.
 func APMENetworkPolicy(d resolve.Desired) *networkingv1.NetworkPolicy {
-	ports := []networkingv1.NetworkPolicyPort{tcpNPPort(8080)}
-	if d.UI {
-		ports = append(ports, tcpNPPort(8081))
+	ingress := []networkingv1.NetworkPolicyIngressRule{
+		{Ports: []networkingv1.NetworkPolicyPort{tcpNPPort(8080)}},
 	}
-	if !d.OpenShift {
-		// Vanilla CNIs may enforce NetworkPolicy on kubelet/node probe traffic.
-		// Add pod-local probe/listener ports; sources remain unrestricted as for
-		// 8080/8081. OpenShift OVN-K keeps the original narrow policy.
-		ports = append(ports,
-			tcpNPPort(50051), // engine gRPC
-			tcpNPPort(50053), // ansible validator
-			tcpNPPort(50054), // OPA validator
-			tcpNPPort(50055), // native validator
-			tcpNPPort(50056), // gitleaks
-			tcpNPPort(50058), // collection health
-			tcpNPPort(50059), // dep audit
-			tcpNPPort(8765),  // galaxy proxy
-		)
-		if d.Abbenay {
-			ports = append(ports, tcpNPPort(8787))
-		}
-		for _, plugin := range d.Plugins {
-			ports = append(ports, tcpNPPort(plugin.Port))
-		}
+	if d.UI {
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
+			Ports: []networkingv1.NetworkPolicyPort{tcpNPPort(8081)},
+		})
 	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   typeMeta("NetworkPolicy", "networking.k8s.io/v1"),
@@ -56,9 +37,7 @@ func APMENetworkPolicy(d resolve.Desired) *networkingv1.NetworkPolicy {
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: labelSelector(selectorLabels(d, componentEngine)),
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{
-				{Ports: ports},
-			},
+			Ingress:     ingress,
 		},
 	}
 }
