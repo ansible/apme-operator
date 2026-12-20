@@ -123,7 +123,8 @@ type Desired struct {
 	PostgresResources    corev1.ResourceRequirements
 	// PostgresTLSSecretName is the Secret with tls.crt/tls.key/ca.crt for managed Postgres.
 	PostgresTLSSecretName string
-	// GeneratePostgresTLS is true when the operator should create/own PostgresTLSSecretName.
+	// GeneratePostgresTLS is true when the operator should create, validate, and
+	// automatically renew (before expiry) PostgresTLSSecretName.
 	GeneratePostgresTLS bool
 
 	SessionsSize           resource.Quantity

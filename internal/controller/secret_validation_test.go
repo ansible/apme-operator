@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -13,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	apmev1alpha1 "github.com/ansible/apme-operator/api/v1alpha1"
+	"github.com/ansible/apme-operator/internal/manifests/postgres"
 	"github.com/ansible/apme-operator/internal/resolve"
 )
 
@@ -113,28 +115,28 @@ var _ = Describe("Secret rotation and validation", func() {
 
 	It("rolls both Deployment and managed Postgres StatefulSet when provided TLS Secret content changes", func() {
 		nn := types.NamespacedName{Name: "apme-sec-btls", Namespace: "default"}
-		tlsSec := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "apme-sec-btls-provided", Namespace: nn.Namespace},
-			Data: map[string][]byte{
-				"tls.crt": []byte("cert-one"),
-				"tls.key": []byte("key-one"),
-				"ca.crt":  []byte("ca-one"),
-			},
-		}
-		Expect(k8sClient.Create(ctx, tlsSec)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tlsSec) })
 		cr := &apmev1alpha1.Apme{
 			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
 			Spec: apmev1alpha1.ApmeSpec{
 				Database: apmev1alpha1.DatabaseSpec{
 					Postgres: apmev1alpha1.PostgresSpec{
-						TLS: apmev1alpha1.PostgresTLSSpec{SecretName: tlsSec.Name},
+						TLS: apmev1alpha1.PostgresTLSSpec{SecretName: "apme-sec-btls-provided"},
 					},
 				},
 				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-sec-btls.example.com"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		d := resolve.From(cr)
+		now := time.Now()
+		initial := issueTLSData(d, now.Add(-time.Hour), now.Add(365*24*time.Hour),
+			now.Add(-time.Hour), now.Add(200*24*time.Hour), postgres.ServiceHostnames(d))
+		tlsSec := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "apme-sec-btls-provided", Namespace: nn.Namespace},
+			Data:       initial,
+		}
+		Expect(k8sClient.Create(ctx, tlsSec)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tlsSec) })
 		r := newReconciler()
 		reconcileN(ctx, r, nn, 2)
 
@@ -155,18 +157,21 @@ var _ = Describe("Secret rotation and validation", func() {
 
 		current := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tlsSec), current)).To(Succeed())
-		current.Data["tls.key"] = []byte("key-two")
+		rotated := issueTLSData(d, now.Add(-time.Hour), now.Add(365*24*time.Hour),
+			now.Add(-time.Hour), now.Add(250*24*time.Hour), postgres.ServiceHostnames(d))
+		current.Data = rotated
+		current.StringData = nil
 		Expect(k8sClient.Update(ctx, current)).To(Succeed())
 
 		reconcileN(ctx, r, nn, 1)
 		Expect(k8sClient.Get(ctx, nn, dep)).To(Succeed())
 		depRotated := dep.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
 		Expect(depRotated).NotTo(Equal(depInitial))
-		Expect(depRotated).NotTo(ContainSubstring("key-two"))
+		Expect(depRotated).NotTo(ContainSubstring(string(rotated["tls.key"])))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), sts)).To(Succeed())
 		stsRotated := sts.Spec.Template.Annotations["apme.ansible.com/config-checksum"]
 		Expect(stsRotated).NotTo(Equal(stsInitial))
-		Expect(stsRotated).NotTo(ContainSubstring("key-two"))
+		Expect(stsRotated).NotTo(ContainSubstring(string(rotated["tls.key"])))
 	})
 
 	It("rolls the Deployment when a provided Abbenay token key changes", func() {
@@ -388,24 +393,28 @@ var _ = Describe("Secret rotation and validation", func() {
 
 	It("validates provided Postgres TLS Secret keys without requiring ownership", func() {
 		nn := types.NamespacedName{Name: "apme-sec-tls", Namespace: "default"}
-		tlsSec := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "apme-sec-tls-provided", Namespace: nn.Namespace},
-			Data:       map[string][]byte{"tls.crt": []byte("cert")},
-		}
-		Expect(k8sClient.Create(ctx, tlsSec)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tlsSec) })
 		cr := &apmev1alpha1.Apme{
 			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
 			Spec: apmev1alpha1.ApmeSpec{
 				Database: apmev1alpha1.DatabaseSpec{
 					Postgres: apmev1alpha1.PostgresSpec{
-						TLS: apmev1alpha1.PostgresTLSSpec{SecretName: tlsSec.Name},
+						TLS: apmev1alpha1.PostgresTLSSpec{SecretName: "apme-sec-tls-provided"},
 					},
 				},
 				Exposure: apmev1alpha1.ExposureSpec{UIBaseURL: "http://apme-sec-tls.example.com"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		d := resolve.From(cr)
+		now := time.Now()
+		valid := issueTLSData(d, now.Add(-time.Hour), now.Add(365*24*time.Hour),
+			now.Add(-time.Hour), now.Add(200*24*time.Hour), postgres.ServiceHostnames(d))
+		tlsSec := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "apme-sec-tls-provided", Namespace: nn.Namespace},
+			Data:       map[string][]byte{"tls.crt": valid["tls.crt"]},
+		}
+		Expect(k8sClient.Create(ctx, tlsSec)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tlsSec) })
 		r := newReconciler()
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 		Expect(err).To(HaveOccurred())
@@ -413,8 +422,8 @@ var _ = Describe("Secret rotation and validation", func() {
 
 		current := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tlsSec), current)).To(Succeed())
-		current.Data["tls.key"] = []byte("key")
-		current.Data["ca.crt"] = []byte("ca")
+		current.Data = valid
+		current.StringData = nil
 		Expect(k8sClient.Update(ctx, current)).To(Succeed())
 		reconcileN(ctx, r, nn, 2)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tlsSec), current)).To(Succeed())

@@ -266,6 +266,10 @@ var _ = Describe("Apme Controller", func() {
 		Expect(tlsSec.Data["tls.crt"]).NotTo(BeEmpty())
 		Expect(tlsSec.Data["tls.key"]).NotTo(BeEmpty())
 		Expect(tlsSec.Data["ca.crt"]).NotTo(BeEmpty())
+		Expect(tlsSec.Data).NotTo(HaveKey("ca.key"))
+		pgSts := &appsv1.StatefulSet{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres", Namespace: nn.Namespace}, pgSts)).To(Succeed())
+		Expect(pgSts.Spec.Template.Annotations).To(HaveKey(postgres.ChecksumAnnotation))
 		cm := &corev1.ConfigMap{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nn.Name + "-postgres-ssl", Namespace: nn.Namespace}, cm)).To(Succeed())
 

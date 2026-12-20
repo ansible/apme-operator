@@ -326,11 +326,13 @@ Leave `spec.database.connectionSecretRef` unset. The operator creates a single-r
 
 The operator-owned `{name}-postgres` Secret must contain non-empty `username`, `password`, `database`, and `database-url` keys and be controlled by the `Apme` instance; a same-named unowned Secret causes a collision error instead of being adopted or modified. Changes to `database-url` roll the Deployment.
 
+The generated credentials Secret is owned by the `Apme` CR while the Postgres data PVC is retained when the StatefulSet is deleted. If the credentials Secret is missing but the managed Postgres StatefulSet or retained `data-{name}-postgres-0` PVC still exists, reconciliation refuses to generate a new password and reports a `Degraded=True` error. Generating a new password would not match the existing database and would break Gateway authentication. Restore the original credentials Secret, or delete the retained StatefulSet/PVC before recreating the instance and its database from scratch.
+
 Override image, storage, or resources under `spec.database.postgres`.
 
 #### Postgres TLS certificates
 
-By default the operator generates a CA and server certificate into `{name}-postgres-tls` (`tls.crt`, `tls.key`, `ca.crt`). To bring your own certificates (for example from cert-manager):
+By default the operator generates a CA and server certificate into `{name}-postgres-tls` (`tls.crt`, `tls.key`, `ca.crt`); the CA private key is not stored in the Secret. Generated server certificates are valid for 365 days and are renewed automatically when they enter the last 30 days of validity (or if they have already expired), replacing the CA and server certificate as a pair. Changes to certificate or CA content change a content hash on both the Gateway Deployment and Postgres StatefulSet pod templates, so both workloads roll together and init containers reload the new material. To bring your own certificates (for example from cert-manager):
 
 ```yaml
 spec:
@@ -344,11 +346,13 @@ The Secret must be `kubernetes.io/tls` (or opaque) with:
 
 | Key | Purpose |
 |-----|---------|
-| `tls.crt` | Postgres server certificate |
+| `tls.crt` | Postgres server certificate, optionally followed by intermediate CA certificates |
 | `tls.key` | Postgres server private key |
-| `ca.crt` | CA that signed `tls.crt` (Gateway trusts this) |
+| `ca.crt` | Root CA that signed `tls.crt` or its chain (Gateway trusts this) |
 
 Server certificates must include SANs for the managed Service DNS names, for example `apme-postgres`, `apme-postgres.<namespace>`, `apme-postgres.<namespace>.svc`, and `apme-postgres.<namespace>.svc.cluster.local`. A generated `{name}-postgres-tls` Secret must be controlled by the `Apme` instance; a user-provided `secretName` Secret does not require operator ownership but must contain all three non-empty keys. Changes to the TLS Secret content (for example `tls.crt`, `tls.key`, or `ca.crt`) roll both the Gateway Deployment and the managed Postgres StatefulSet so rotated material is picked up.
+
+On every reconcile the operator validates the TLS Secret: PEM parsing, key/certificate match, CA chain verification, expiry, and required SANs. Invalid, mismatched, or expired user-provided material is rejected with a clear reconciliation error; certificates that are still valid but close to expiry are accepted, and users are responsible for rotating them (for example with cert-manager). Rotating the Secret triggers the same coordinated rollout of Postgres and Gateway. Extra keys such as `ca.key` are removed from operator-generated Secrets.
 
 Switching `secretName` to a different Secret deletes the operator-owned generated
 `{name}-postgres-tls` Secret. A user-provided Secret is never deleted.

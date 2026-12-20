@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -94,6 +95,11 @@ type ensureSecretCase struct {
 	prepare    func(*apmev1alpha1.Apme)
 }
 
+func ensurePostgresTLSAdapter(r *ApmeReconciler, ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
+	_, err := r.ensurePostgresTLS(ctx, cr, d)
+	return err
+}
+
 func ensureSecretCases() []ensureSecretCase {
 	return []ensureSecretCase{
 		{
@@ -108,7 +114,7 @@ func ensureSecretCases() []ensureSecretCase {
 		},
 		{
 			name:       "postgres TLS",
-			ensure:     (*ApmeReconciler).ensurePostgresTLS,
+			ensure:     ensurePostgresTLSAdapter,
 			secretName: func(d resolve.Desired) string { return d.PostgresTLSSecretName },
 		},
 		{
@@ -126,6 +132,9 @@ func newSecretTestState(t *testing.T, tc ensureSecretCase) (*ApmeReconciler, *ap
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	if err := apmev1alpha1.AddToScheme(scheme); err != nil {
