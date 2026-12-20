@@ -2,7 +2,6 @@ apiVersion: apme.ansible.com/v1alpha1
 kind: Apme
 metadata:
   name: apme-external
-  namespace: apme
 spec:
   version: "2026.12.2"
   replicas: 1
@@ -10,6 +9,10 @@ spec:
     connectionSecretRef:
       name: apme-external-db
       key: database-url
+    # Optional PEM CA bundle ConfigMap for private-CA external Postgres TLS:
+    # caBundleConfigMapRef:
+    #   name: apme-external-db-ca
+    #   key: ca-bundle.crt
   exposure:
     # Browser origin of the RHDH Local UI; also selects the Route hostname.
     uiBaseURL: https://apme-external.apps.example.com

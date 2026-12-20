@@ -103,6 +103,15 @@ type ApmeSpec struct {
 	// +optional
 	Abbenay AbbenaySpec `json:"abbenay,omitempty"`
 
+	// SecurityContext configures pod-level runAsUser, runAsGroup, fsGroup, and
+	// runAsNonRoot for the APME Deployment. On OpenShift leave unset so the
+	// restricted-v2 SCC assigns namespace UID/GID/fsGroup ranges. On vanilla
+	// Kubernetes unset fields default to UID/GID/fsGroup 1001 and
+	// runAsNonRoot=true so the default images can write PVCs and pass the
+	// restricted Pod Security Standard.
+	// +optional
+	SecurityContext SecurityContextSpec `json:"securityContext,omitempty"`
+
 	// Resources, when set, are applied to every APME container as a floor override.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
@@ -174,6 +183,12 @@ type DatabaseSpec struct {
 	// ConnectionSecretRef, when name is set, is External mode. Key defaults to database-url.
 	// +optional
 	ConnectionSecretRef SecretKeyRef `json:"connectionSecretRef,omitempty"`
+	// CABundleConfigMapRef optionally references a same-namespace ConfigMap
+	// containing a PEM CA bundle to trust for external Postgres TLS
+	// verification (for example with ssl=verify-full). Key defaults to
+	// ca-bundle.crt. Only valid in External mode.
+	// +optional
+	CABundleConfigMapRef *ConfigMapKeyRef `json:"caBundleConfigMapRef,omitempty"`
 	// Postgres settings apply only in Managed mode.
 	// +optional
 	Postgres PostgresSpec `json:"postgres,omitempty"`
@@ -183,6 +198,32 @@ type DatabaseSpec struct {
 type SecretKeyRef struct {
 	Name string `json:"name,omitempty"`
 	Key  string `json:"key,omitempty"`
+}
+
+// SecurityContextSpec configures pod-level security context values for operand pods.
+type SecurityContextSpec struct {
+	// RunAsUser is the numeric UID for all containers in the pod.
+	// On vanilla Kubernetes defaults to 1001 for APME pods and 26 for managed Postgres.
+	// On OpenShift leave unset to use the SCC-assigned namespace range.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	RunAsUser *int64 `json:"runAsUser,omitempty"`
+	// RunAsGroup is the numeric primary GID for all containers in the pod.
+	// On vanilla Kubernetes defaults to the effective runAsUser (1001 APME or 26 Postgres).
+	// On OpenShift leave unset to use the SCC-assigned namespace range.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	RunAsGroup *int64 `json:"runAsGroup,omitempty"`
+	// FSGroup is the supplemental group applied to mounted volumes (including PVCs).
+	// On vanilla Kubernetes defaults to the effective runAsUser (1001 APME or 26 Postgres).
+	// On OpenShift leave unset so the SCC assigns the namespace fsGroup range.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	FSGroup *int64 `json:"fsGroup,omitempty"`
+	// RunAsNonRoot enforces non-root containers. On vanilla Kubernetes defaults true.
+	// On OpenShift leave unset; the restricted-v2 SCC enforces non-root with a numeric UID.
+	// +optional
+	RunAsNonRoot *bool `json:"runAsNonRoot,omitempty"`
 }
 
 // PostgresSpec configures the operator-owned Postgres StatefulSet.
@@ -196,9 +237,14 @@ type PostgresSpec struct {
 	// Resources for the Postgres container.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+	// SecurityContext configures pod-level UID/GID/fsGroup for managed Postgres.
+	// Omitted fields default on vanilla Kubernetes to 26/26/26 with
+	// runAsNonRoot=true and remain unset on OpenShift for restricted-v2 SCC ranges.
+	// +optional
+	SecurityContext SecurityContextSpec `json:"securityContext,omitempty"`
 	// TLS configures server certificates for managed Postgres.
 	// Certificate-validated TLS is always enabled in Managed mode so the
-	// Gateway can use sslmode=verify-full against the in-cluster Service DNS name.
+	// Gateway can use ssl=verify-full against the in-cluster Service DNS name.
 	// +optional
 	TLS PostgresTLSSpec `json:"tls,omitempty"`
 }
@@ -283,10 +329,14 @@ type RouteSpec struct {
 
 // RouteTLSSpec is edge TLS on the Route.
 type RouteTLSSpec struct {
+	// Termination is the Route TLS termination mode. Only edge is supported.
 	// +kubebuilder:default=edge
+	// +kubebuilder:validation:Enum=edge
 	// +optional
 	Termination string `json:"termination,omitempty"`
+	// InsecureEdgeTerminationPolicy controls plain HTTP handling on the edge Route.
 	// +kubebuilder:default=Redirect
+	// +kubebuilder:validation:Enum=None;Allow;Redirect
 	// +optional
 	InsecureEdgeTerminationPolicy string `json:"insecureEdgeTerminationPolicy,omitempty"`
 }
@@ -343,6 +393,14 @@ type LocalObjectRef struct {
 type NetworkPolicySpec struct {
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
+	// AllowPluginProbePorts adds custom plugin sidecar TCP probe ports to the
+	// operator-owned APME NetworkPolicy ingress rules. Enabled defaults false.
+	// Enable only when your CNI enforces NetworkPolicy on kubelet/node probe
+	// traffic and you use custom plugin sidecars whose images cannot run an
+	// in-container exec probe; this exposes those plugin ports to the same
+	// unrestricted sources as Gateway :8080/UI :8081.
+	// +optional
+	AllowPluginProbePorts bool `json:"allowPluginProbePorts,omitempty"`
 }
 
 // GalaxyProxySpec controls the collection proxy's deployment settings.

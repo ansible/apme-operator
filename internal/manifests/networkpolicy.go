@@ -20,6 +20,8 @@ func labelSelector(m map[string]string) metav1.LabelSelector {
 }
 
 // APMENetworkPolicy allows ingress only to Gateway :8080 and UI :8081.
+// Internal container probes use loopback exec probes so probe traffic does not
+// need NetworkPolicy ingress holes.
 func APMENetworkPolicy(d resolve.Desired) *networkingv1.NetworkPolicy {
 	ingress := []networkingv1.NetworkPolicyIngressRule{
 		{Ports: []networkingv1.NetworkPolicyPort{tcpNPPort(8080)}},
@@ -28,6 +30,13 @@ func APMENetworkPolicy(d resolve.Desired) *networkingv1.NetworkPolicy {
 		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{
 			Ports: []networkingv1.NetworkPolicyPort{tcpNPPort(8081)},
 		})
+	}
+	if d.AllowPluginProbePorts && len(d.Plugins) > 0 {
+		ports := make([]networkingv1.NetworkPolicyPort, 0, len(d.Plugins))
+		for _, plugin := range d.Plugins {
+			ports = append(ports, tcpNPPort(plugin.Port))
+		}
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{Ports: ports})
 	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   typeMeta("NetworkPolicy", "networking.k8s.io/v1"),

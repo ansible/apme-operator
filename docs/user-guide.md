@@ -6,8 +6,9 @@ Install and configure APME with the `Apme` custom resource.
 
 - A Kubernetes cluster with `kubectl` (or OpenShift with `oc`)
 - The APME Operator deployed in the cluster (see [Install the operator](#install-the-operator) or the [development guide](development.md#build-and-deploy))
-- For OpenShift Routes: a project/namespace, plus an HTTPS origin with a DNS hostname in `exposure.uiBaseURL` (or `exposure.apiBaseURL` when headless)
-- For external Postgres: a Secret with a `postgresql+asyncpg://` URL
+- For OpenShift Routes: a project/namespace, plus an HTTPS origin with a DNS hostname in `exposure.uiBaseURL` (or `exposure.apiBaseURL` when headless) under a host covered by the router certificate (normally the cluster's `*.apps` domain)
+- For vanilla Kubernetes: an Ingress controller/IngressClass, a default StorageClass (or explicit `storageClass` fields), and the [vanilla Kubernetes section](#vanilla-kubernetes-non-openshift) prerequisites
+- For external Postgres: a Secret with a validated `postgresql+asyncpg://` URL (and optionally a CA bundle ConfigMap for private-CA TLS)
 
 ## Install the operator
 
@@ -66,9 +67,12 @@ Samples in-repo:
 
 | File | Use |
 |------|-----|
-| [`config/samples/apme_v1alpha1_apme.yaml`](../config/samples/apme_v1alpha1_apme.yaml) | Managed Postgres + Route |
-| [`config/samples/apme_v1alpha1_apme_external.yaml`](../config/samples/apme_v1alpha1_apme_external.yaml) | External DB Secret |
-| [`config/samples/apme_v1alpha1_apme_plugins.yaml`](../config/samples/apme_v1alpha1_apme_plugins.yaml) | Example `spec.plugins` entry |
+| [`config/samples/apme_v1alpha1_apme.yaml`](../config/samples/apme_v1alpha1_apme.yaml) | Managed Postgres + OpenShift Route (edit `uiBaseURL`) |
+| [`config/samples/apme_v1alpha1_apme_ingress.yaml`](../config/samples/apme_v1alpha1_apme_ingress.yaml) | Vanilla Kubernetes Ingress + TLS Secret (edit host/class/secret) |
+| [`config/samples/apme_v1alpha1_apme_external.yaml`](../config/samples/apme_v1alpha1_apme_external.yaml) | External DB Secret (optional CA ConfigMap) |
+| [`config/samples/apme_v1alpha1_apme_plugins.yaml`](../config/samples/apme_v1alpha1_apme_plugins.yaml) | Example `spec.plugins` entry (`apme-plugins`) |
+
+`config/samples` is kustomize-buildable (`kubectl create namespace apme && kubectl apply -k config/samples`); every sample has a unique name and builds into the `apme` namespace. `kubectl apply -n <ns> -f <sample>` also works for individual files without a namespace.
 
 ## Spec overview
 
@@ -84,31 +88,78 @@ Samples in-repo:
 | `exposure.apiBaseURL` | Browser-facing origin of the Gateway API in headless mode (`components.ui: false`). **Required** when headless Route or Ingress exposure is enabled; ignored when UI is on |
 | `plugins` | Optional third-party Plugin sidecars; omitted/empty = none (see below) |
 | `database` | Managed Postgres unless `connectionSecretRef.name` is set |
-| `storage` | PVC sizes for sessions and Galaxy proxy cache, and an optional existing claim for Gateway Git fetches. Sizes can be increased; shrinking or changing `storageClass` is rejected |
+| `storage` | PVC sizes for sessions and Galaxy proxy cache, and an optional existing claim for Gateway Git fetches. Sizes can be increased; shrinking or changing `storageClass` is rejected; negative sizes are rejected and omitted/zero sizes use the defaults |
+| `securityContext` | Pod-level `runAsUser`, `runAsGroup`, `fsGroup`, `runAsNonRoot` for the APME Deployment. On vanilla Kubernetes defaults to 1001/1001/1001 and `runAsNonRoot: true`; on OpenShift defaults remain unset for the SCC namespace range |
+| `database.postgres.securityContext` | Pod-level security context for managed Postgres. Vanilla defaults 26/26/26 and `runAsNonRoot: true`; OpenShift defaults unset for SCC ranges |
+| `database.caBundleConfigMapRef` | External Postgres only: same-namespace PEM CA bundle ConfigMap/key (default key `ca-bundle.crt`) for TLS verification |
 | `galaxyProxy.tls` | Default collection-download verification and optional Hub CA ConfigMap |
-| `exposure.route` | **Opt-in** (`enabled: false` by default); needs an HTTPS `uiBaseURL` (or `apiBaseURL` when headless) with a DNS hostname. The Route host is derived from that origin |
-| `exposure.ingress` | Optional vanilla Kubernetes Ingress. The Ingress host is derived from the active origin; an IP origin produces a hostless Ingress |
+| `exposure.route` | **Opt-in** (`enabled: false` by default); needs the OpenShift Route API and an HTTPS `uiBaseURL` (or `apiBaseURL` when headless) with a DNS hostname. The Route host is derived from that origin; on clusters without the Route API enabling it fails with `Degraded=True`/`RouteAPINotAvailable` |
+| `exposure.ingress` | Optional vanilla Kubernetes Ingress. The Ingress host is derived from the active origin; an IP origin produces a hostless Ingress. Ready/URL wait for an Ingress controller to populate `status.loadBalancer` |
 | `abbenay` | AI sidecar; **off** by default |
 | `resources` | Optional floor overrides applied to every APME container |
-| `networkPolicy` | Enabled by default |
+| `networkPolicy` | Enabled by default; only Gateway :8080 and UI :8081 are admitted. Set `networkPolicy.allowPluginProbePorts: true` to add custom plugin TCP probe ports when your CNI enforces NetworkPolicy on kubelet probes |
 
 Full schema: [`api/v1alpha1/apme_types.go`](../api/v1alpha1/apme_types.go) and the generated CRD under `config/crd/`.
 
 ## Pod security
 
-Operand containers run with a hardened security context: `RuntimeDefault`
-seccomp, `allowPrivilegeEscalation: false`, and all Linux capabilities dropped.
-Operand pods disable ServiceAccount token automount. Managed Postgres uses the
-dedicated `<name>` ServiceAccount, and `fsGroup` is left unset so OpenShift SCCs
-can assign the namespace range.
+Operand containers run with a hardened container security context:
+`RuntimeDefault` seccomp, `allowPrivilegeEscalation: false`, and all Linux
+capabilities dropped. Operand pods disable ServiceAccount token automount.
+Managed Postgres uses the dedicated `<name>` ServiceAccount.
 
-The operator does not force `runAsNonRoot` or a numeric `runAsUser`. Without a
-known numeric non-root UID, kubelet rejects `runAsNonRoot: true` for images whose
-`USER` is non-numeric (the default Abbenay image declares `USER abbenay`) and
-could break custom plugin or Postgres images that expect another user. Clusters
-that enforce the restricted Pod Security Standard should pair these pods with an
-admission policy or image/user contract that supplies a compatible numeric
-non-root UID.
+### Platform defaults (OpenShift vs vanilla Kubernetes)
+
+The operator detects OpenShift capability from the `security.openshift.io`
+SCC API at startup (Route availability is detected separately from
+`route.openshift.io`). If API discovery fails transiently at startup it waits
+briefly and then defaults to OpenShift-safe behavior (SCC-managed fields left
+unset) rather than injecting vanilla UID/GID values that restricted-v2 could
+reject:
+
+- **OpenShift (default, primary runtime):** pod-level `runAsUser`, `runAsGroup`,
+  `fsGroup`, and `runAsNonRoot` are left unset so the `restricted-v2` SCC assigns
+  the namespace UID/GID/fsGroup ranges and enforces non-root. This preserves
+  existing OpenShift behavior. Explicit `spec.securityContext` values are still
+  applied if set, but must be compatible with the project's SCC range.
+- **Vanilla Kubernetes:** unset fields default to image-compatible values so
+  typical CSI PVCs are writable without an SCC and the operands pass the
+  restricted Pod Security Standard:
+  - APME Deployment: `runAsUser: 1001`, `runAsGroup: 1001`, `fsGroup: 1001`,
+    `runAsNonRoot: true`.
+  - Managed Postgres: `runAsUser: 26`, `runAsGroup: 26`, `fsGroup: 26`,
+    `runAsNonRoot: true`.
+  These values match the default images and let kubelet apply fsGroup ownership
+  to mounted PVCs.
+
+Override pod-level values with `spec.securityContext` (APME) or
+`spec.database.postgres.securityContext` (managed Postgres). If only
+`runAsUser` is set, `runAsGroup` and `fsGroup` default to that UID on vanilla
+Kubernetes; on OpenShift unset fields remain unset. Example:
+
+```yaml
+spec:
+  securityContext:
+    runAsUser: 2000
+    runAsGroup: 2000
+    fsGroup: 2000
+    runAsNonRoot: true
+  database:
+    postgres:
+      securityContext:
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+```
+
+Set all pod values to numeric non-root values for restricted Pod Security
+Admission. On OpenShift do not set values that fall outside the namespace SCC
+range; omit them to let SCC admission choose. Custom plugin and Postgres images
+must run with the configured UID/GID (the default Abbenay image resolves to UID
+1001 and works with the vanilla defaults). `spec.securityContext` is pod-wide
+and applies to every container in the Simple pod, so it cannot vary per plugin;
+custom plugin images that hard-code a different UID must either support the
+configured UID or be paired with compatible container images.
 
 ### Gateway Git fetch storage
 
@@ -333,9 +384,18 @@ Storage size and storage class changes are reconciled without leaving an opaque 
 
 ### Managed (default)
 
-Leave `spec.database.connectionSecretRef` unset. The operator creates a single-replica Postgres StatefulSet, Service, credentials Secret, TLS Secret, SSL ConfigMap, PVC, and NetworkPolicy. Managed Postgres always serves TLS so the Gateway can connect with `sslmode=verify-full` to the in-cluster Service DNS name.
+Leave `spec.database.connectionSecretRef` unset. The operator creates a single-replica Postgres StatefulSet, Service, credentials Secret, TLS Secret, SSL ConfigMap, PVC, and NetworkPolicy. Managed Postgres always serves TLS so the Gateway can connect with `ssl=verify-full` to the in-cluster Service DNS name.
 
-The operator-owned `{name}-postgres` Secret must contain non-empty `username`, `password`, `database`, and `database-url` keys and be controlled by the `Apme` instance; a same-named unowned Secret causes a collision error instead of being adopted or modified. Changes to `database-url` roll the Deployment.
+The operator-owned `{name}-postgres` Secret must contain non-empty `username`, `password`, `database`, and `database-url` keys and be controlled by the `Apme` instance; a same-named unowned Secret causes a collision error instead of being adopted or modified. The credential fields must agree with `database-url`.
+
+Managed credentials are **operator-owned and immutable** after creation. The
+operator records a hash annotation (`apme.ansible.com/credentials-hash`) and
+rejects edits to `username`, `password`, `database`, or `database-url` with a
+clear `Degraded=True` reconciliation error instead of rolling only one side and
+breaking authentication. To recover, restore the original values, or delete the
+managed Postgres StatefulSet **and** retained `data-{name}-postgres-0` PVC to
+recreate the database from scratch. There is no in-place credential rotation
+procedure in v1.
 
 The generated credentials Secret is owned by the `Apme` CR while the Postgres data PVC is retained when the StatefulSet is deleted. If the credentials Secret is missing but the managed Postgres StatefulSet or retained `data-{name}-postgres-0` PVC still exists, reconciliation refuses to generate a new password and reports a `Degraded=True` error. Generating a new password would not match the existing database and would break Gateway authentication. Restore the original credentials Secret, or delete the retained StatefulSet/PVC before recreating the instance and its database from scratch.
 
@@ -363,7 +423,7 @@ The Secret must be `kubernetes.io/tls` (or opaque) with:
 
 Server certificates must include SANs for the managed Service DNS names, for example `apme-postgres`, `apme-postgres.<namespace>`, `apme-postgres.<namespace>.svc`, and `apme-postgres.<namespace>.svc.cluster.local`. A generated `{name}-postgres-tls` Secret must be controlled by the `Apme` instance; a user-provided `secretName` Secret does not require operator ownership but must contain all three non-empty keys. Changes to the TLS Secret content (for example `tls.crt`, `tls.key`, or `ca.crt`) roll both the Gateway Deployment and the managed Postgres StatefulSet so rotated material is picked up.
 
-On every reconcile the operator validates the TLS Secret: PEM parsing, key/certificate match, CA chain verification, expiry, and required SANs. Invalid, mismatched, or expired user-provided material is rejected with a clear reconciliation error; certificates that are still valid but close to expiry are accepted, and users are responsible for rotating them (for example with cert-manager). Rotating the Secret triggers the same coordinated rollout of Postgres and Gateway. Extra keys such as `ca.key` are removed from operator-generated Secrets.
+On every reconcile the operator validates the TLS Secret: PEM parsing, key/certificate match, CA chain verification, expiry, and required SANs. Invalid, mismatched, or expired user-provided material is rejected with a clear reconciliation error; certificates that are still valid but close to expiry are accepted, and users are responsible for rotating them (for example with cert-manager). Rotating the Secret triggers the same coordinated rollout of Postgres and Gateway. Unexpected keys (for example a legacy `ca.key` or other extra data) are removed from operator-generated TLS Secrets.
 
 Switching `secretName` to a different Secret deletes the operator-owned generated
 `{name}-postgres-tls` Secret. A user-provided Secret is never deleted.
@@ -380,7 +440,32 @@ spec:
       key: database-url          # default if omitted
 ```
 
-The Secret value must be a `postgresql+asyncpg://` URL (same contract as [APME #543](https://github.com/ansible/apme/pull/543)). The configured key must exist and be non-empty; changes to its content roll the Deployment. `DatabaseReady` reports false while the Secret is missing, terminating, or lacks a non-empty value at the configured key.
+The Secret value must be a `postgresql+asyncpg://` URL with a host and database
+name (same contract as [APME #543](https://github.com/ansible/apme/pull/543)).
+The operator validates the scheme/host/path without echoing credentials.
+Changes to the Secret content roll the Deployment. `DatabaseReady` reports false
+while the Secret is missing, terminating, lacks a non-empty configured key, has
+an invalid URL, has an invalid configured CA bundle, or until the Gateway
+Deployment is ready.
+
+For private-CA TLS verification (for example `ssl=verify-full`), provide a
+same-namespace ConfigMap containing PEM CA certificates:
+
+```yaml
+spec:
+  database:
+    connectionSecretRef:
+      name: apme-external-db
+      key: database-url
+    caBundleConfigMapRef:
+      name: apme-external-db-ca
+      key: ca-bundle.crt       # default if omitted
+```
+
+The operator mounts the CA bundle into a merged system+custom bundle and sets
+`SSL_CERT_FILE` and `PGSSLROOTCERT` on the Gateway; changing the ConfigMap
+content rolls the Deployment. `caBundleConfigMapRef` is rejected in managed
+Postgres mode (managed Postgres uses `spec.database.postgres.tls`).
 
 Switching from managed to external **does not delete** leftover managed Postgres
 objects (StatefulSet, Service, credentials/TLS Secrets, SSL ConfigMap,
@@ -390,9 +475,9 @@ remains; delete those objects yourself if you no longer need them.
 
 ## Exposure
 
-- **Route (OpenShift):** opt-in — `spec.exposure.route.enabled` defaults false because the UI/API browser origin is explicit. When enabled, the Route host is derived from `exposure.uiBaseURL` (or `exposure.apiBaseURL` when headless) and requires an HTTPS origin with a DNS hostname. Setting that host requires the operator ServiceAccount to have `create` on `route.openshift.io/routes/custom-host` (included in the bundled ClusterRole). If that permission is missing, status sets `Degraded=True` with reason `RoutePermissionDenied`.
+- **Route (OpenShift, primary):** opt-in — `spec.exposure.route.enabled` defaults false because the UI/API browser origin is explicit. When enabled, the Route host is derived from `exposure.uiBaseURL` (or `exposure.apiBaseURL` when headless) and requires an HTTPS origin with a DNS hostname. Setting that host requires the operator ServiceAccount to have `create` on `route.openshift.io/routes/custom-host` (included in the bundled ClusterRole). If that permission is missing, status sets `Degraded=True` with reason `RoutePermissionDenied`. If the Route API is not served by the cluster (for example vanilla Kubernetes), enabling Route fails with `Degraded=True` and `Ready=False` reason `RouteAPINotAvailable` telling you to enable Ingress or disable Route; it never silently succeeds. Route admission waits for the router's `Admitted=True` condition and reports the router's failure reason/message when it is not admitted.
 - Disabling Routes (`enabled: false`) or turning off `components.ui` deletes only Routes owned by the `Apme` CR; a disabled Ingress is deleted the same way. Changing the active origin hostname recreates owned Routes so the new host converges without manual deletion.
-- **Ingress:** set `spec.exposure.ingress.enabled: true` plus `className` / annotations / TLS as needed. The Ingress host follows the active origin hostname; an IP origin produces a hostless Ingress.
+- **Ingress (vanilla Kubernetes):** set `spec.exposure.ingress.enabled: true` plus `className` / annotations / `tlsSecretName` as needed. The Ingress host follows the active origin hostname; an IP origin produces a hostless Ingress. The operator waits for the Ingress controller to populate `status.loadBalancer` before setting `Ready=True` and `status.url`; if it never gets an address the `Ready`/`Progressing` message says the Ingress is not served yet. Controllers that do not publish a LoadBalancer/address (some NodePort/hostPort setups) will stay not-ready; use a controller that publishes status or an external proxy. A `className` must match an installed controller or be left empty only when the cluster has a default IngressClass.
 
 Status surfaces a public URL when ready:
 
@@ -400,7 +485,52 @@ Status surfaces a public URL when ready:
 kubectl get apme apme -n apme -o jsonpath='{.status.url}{"\n"}'
 ```
 
-Conditions include `Ready`, `Progressing`, `Degraded`, and `DatabaseReady`. Columns: `kubectl get apme`.
+Conditions include `Ready`, `Progressing`, `Degraded`, and `DatabaseReady`. Columns: `kubectl get apme`. `Degraded` reasons include `ImagePullError`, `WorkloadError`, `StoragePending`, `StorageLost`, `StorageError`, `DatabaseError`, `RoutePermissionDenied`, `RouteAPINotAvailable`, `LeftoverManagedPostgres`, and `ReconcileError`.
+
+## Vanilla Kubernetes (non-OpenShift)
+
+1. **Prerequisites:** install an Ingress controller and define/choose its
+   `IngressClass`; ensure a default StorageClass exists or set
+   `storage.sessions.storageClass` / `storage.proxyCache.storageClass` /
+   `database.postgres.storage.storageClass` explicitly; create the namespace.
+2. **Install the operator:** apply the release `install.yaml` or `make deploy`
+   exactly as for OpenShift. No OLM is required for vanilla Kubernetes.
+3. **Pod Security Admission:** the default vanilla pod security contexts
+   (`runAsNonRoot: true`, numeric UID/GID/fsGroup) are compatible with the
+   `restricted` Pod Security Standard. Namespaces enforcing `restricted` (or
+   `baseline`) work with the defaults; use `spec.securityContext` and
+   `spec.database.postgres.securityContext` if you need custom UID/GID/fsGroup.
+4. **Exposure via Ingress:** set `exposure.route.enabled: false` (the default)
+   and `exposure.ingress.enabled: true`. Create the TLS Secret referenced by
+   `exposure.ingress.tlsSecretName` in the same namespace (or use cert-manager
+   annotations such as `cert-manager.io/cluster-issuer`) with `tls.crt`/`tls.key`
+   for the origin hostname. A hostless Ingress for an IP origin uses HTTP unless
+   your controller handles TLS differently. Do not enable Route on vanilla
+   Kubernetes—it returns `RouteAPINotAvailable`.
+5. **Apply the sample:** edit host/class/TLS names, then apply:
+
+```sh
+kubectl create namespace apme --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -n apme -f config/samples/apme_v1alpha1_apme_ingress.yaml
+kubectl get apme -n apme
+```
+
+See [`config/samples/apme_v1alpha1_apme_ingress.yaml`](../config/samples/apme_v1alpha1_apme_ingress.yaml) for a complete Ingress CR with TLS/class/annotation notes and commented security-context overrides. Built-in container probes use loopback `exec` probes (and the managed Postgres readiness probe runs `pg_isready`) so the default NetworkPolicy only needs to admit Gateway :8080 and UI :8081. Custom plugin sidecars still use a TCP probe; if your CNI enforces NetworkPolicy on kubelet probes, set `spec.networkPolicy.allowPluginProbePorts: true` (this admits the plugin ports from the same unrestricted sources as 8080/8081).
+
+### Troubleshooting matrix
+
+| Condition / reason | Typical message | Action |
+|---|---|---|
+| `Degraded=True` `RouteAPINotAvailable`, `Ready=False` | Route API not served; use Ingress or disable route | Set `exposure.route.enabled: false` and `exposure.ingress.enabled: true` on vanilla Kubernetes |
+| `Degraded=True` `RoutePermissionDenied` | missing `routes/custom-host` permission | Grant the operator SA `create` on `route.openshift.io/routes/custom-host` (bundled ClusterRole) or disable Route |
+| `Ready=False` with Route admission message | `Route ... was not admitted: HostAlreadyClaimed: ...` | Change the origin hostname or remove the conflicting Route; ensure host is under the router domain and DNS/certificate cover it |
+| `Ready=False` with Ingress message | `Ingress ... is not served yet (no load balancer address)` | Install/enable an Ingress controller, set `exposure.ingress.className` or cluster default IngressClass, and check Ingress events |
+| `Degraded=True` `StoragePending` / `StorageLost` / `StorageError` | `PVC ... is Pending` / `is Lost` / unreadable | Check `kubectl get sc,pvc -n <ns>`; configure `storageClass`/default StorageClass; verify CSI provisioning; delete/recreate Lost PVC |
+| `Degraded=True` `ImagePullError` | `ImagePullBackOff: <image>` | Fix image/registry/tag; configure `image.pullSecrets`/mirror registry |
+| `Degraded=True` `WorkloadError` | `Deployment ... ReplicaFailure ... PodSecurity ...` / `CreateContainerConfigError` / `CrashLoopBackOff` / `FailedMount` / event | Read the condition message and `kubectl describe pod -n <ns>`; fix PSA labels/securityContext, missing Secret/ConfigMap, or volume/storage |
+| `DatabaseReady=False` / `Degraded=True` `DatabaseError` | external secret missing/being deleted/invalid URL/CA bundle invalid or Gateway not ready | Create/fix the Secret -> `postgresql+asyncpg://` URL, fix CA ConfigMap PEM, check Gateway pod |
+| `Degraded=True` with managed credentials modified | `managed Postgres credentials secret ... was modified` | Restore original operator-managed credential values or delete managed StatefulSet/PVC to recreate DB |
+| `Degraded=True` `LeftoverManagedPostgres` | managed Postgres objects remain after switching to external DB | Delete leftover managed Postgres objects or switch back to managed |
 
 ## Cleanup when disabling components
 

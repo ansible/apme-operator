@@ -1,0 +1,46 @@
+apiVersion: apme.ansible.com/v1alpha1
+kind: Apme
+metadata:
+  labels:
+    app.kubernetes.io/name: apme-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: apme-ingress
+spec:
+  version: "2026.12.2"
+  replicas: 1
+  components:
+    gitleaks: true
+    collectionHealth: true
+    depAudit: true
+    ui: true
+  exposure:
+    # Browser origin; the Ingress host is derived from this hostname.
+    # For an IP origin use http://<ingress-ip> and omit tlsSecretName.
+    uiBaseURL: https://apme.ingress.example.com
+    route:
+      enabled: false
+    ingress:
+      enabled: true
+      # Match your ingress controller's IngressClass (or set a default class).
+      className: nginx
+      # Create this TLS Secret in the Apme namespace or let cert-manager issue it
+      # via annotations; the Secret must contain tls.crt and tls.key for this host.
+      tlsSecretName: apme-ingress-tls
+      annotations:
+        nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  # Vanilla Kubernetes defaults to runAsNonRoot=true and UID/GID/fsGroup 1001
+  # (managed Postgres 26) so typical CSI PVCs are writable. Override only if your
+  # storage or custom images require different values:
+  # securityContext:
+  #   runAsUser: 1001
+  #   runAsGroup: 1001
+  #   fsGroup: 1001
+  #   runAsNonRoot: true
+  # database:
+  #   postgres:
+  #     securityContext:
+  #       runAsUser: 26
+  #       runAsGroup: 26
+  #       fsGroup: 26
+  abbenay:
+    enabled: false

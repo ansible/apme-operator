@@ -100,6 +100,11 @@ func ensurePostgresTLSAdapter(r *ApmeReconciler, ctx context.Context, cr *apmev1
 	return err
 }
 
+func ensurePostgresSecretAdapter(r *ApmeReconciler, ctx context.Context, cr *apmev1alpha1.Apme, d resolve.Desired) error {
+	_, err := r.ensurePostgresSecret(ctx, cr, d)
+	return err
+}
+
 func ensureSecretCases() []ensureSecretCase {
 	return []ensureSecretCase{
 		{
@@ -109,7 +114,7 @@ func ensureSecretCases() []ensureSecretCase {
 		},
 		{
 			name:       "postgres secret",
-			ensure:     (*ApmeReconciler).ensurePostgresSecret,
+			ensure:     ensurePostgresSecretAdapter,
 			secretName: func(d resolve.Desired) string { return d.DatabaseSecretName },
 		},
 		{

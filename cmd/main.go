@@ -21,11 +21,13 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -53,6 +55,36 @@ func init() {
 
 	utilruntime.Must(apmev1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
+}
+
+func detectAPI(mapper apimeta.RESTMapper, gk schema.GroupKind) (present, known bool) {
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		if _, err := mapper.RESTMapping(gk, "v1"); err == nil {
+			return true, true
+		} else if apimeta.IsNoMatchError(err) {
+			return false, true
+		} else {
+			lastErr = err
+		}
+		time.Sleep(time.Second)
+	}
+	setupLog.Error(lastErr, "unable to determine API availability", "kind", gk.Kind, "version", "v1")
+	return false, false
+}
+
+func resolveCapabilities(hasRoute, routeKnown, hasSCC, sccKnown bool) (routeAPI, openShift bool) {
+	openShift = hasSCC
+	if !sccKnown {
+		// If discovery failed transiently on OCP, prefer OCP-safe behavior (leave
+		// SCC-managed securityContext fields unset) instead of injecting vanilla
+		// UID/GID/fsGroup values that restricted-v2 would reject.
+		openShift = true
+	}
+	if !routeKnown {
+		hasRoute = false
+	}
+	return hasRoute, openShift
 }
 
 // nolint:gocyclo
@@ -203,16 +235,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	hasRoute := false
-	gk := schema.GroupKind{Group: "route.openshift.io", Kind: "Route"}
-	if _, err := mgr.GetRESTMapper().RESTMapping(gk, "v1"); err == nil {
-		hasRoute = true
-	}
+	hasRoute, routeKnown := detectAPI(mgr.GetRESTMapper(), schema.GroupKind{Group: "route.openshift.io", Kind: "Route"})
+	sccGK := schema.GroupKind{Group: "security.openshift.io", Kind: "SecurityContextConstraints"}
+	hasSCC, sccKnown := detectAPI(mgr.GetRESTMapper(), sccGK)
+	routeAPI, openShift := resolveCapabilities(hasRoute, routeKnown, hasSCC, sccKnown)
 	if err := (&controller.ApmeReconciler{
 		Client:      mgr.GetClient(),
 		APIReader:   mgr.GetAPIReader(),
 		Scheme:      mgr.GetScheme(),
-		HasRouteAPI: hasRoute,
+		HasRouteAPI: routeAPI,
+		OpenShift:   openShift,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Apme")
 		os.Exit(1)

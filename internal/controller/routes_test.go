@@ -294,6 +294,13 @@ func TestWrapRouteApplyErrForbidden(t *testing.T) {
 	), "")
 	g.Expect(isRoutePermissionErr(plain)).To(BeFalse())
 	g.Expect(plain.Error()).To(ContainSubstring("route.openshift.io/routes"))
+
+	plainWithHost := wrapRouteApplyErr(apierrors.NewForbidden(
+		schema.GroupResource{Group: "route.openshift.io", Resource: "routes"},
+		"",
+		nil,
+	), "apme.apps.example.com")
+	g.Expect(isRoutePermissionErr(plainWithHost)).To(BeFalse())
 }
 
 func TestApplyOrRecreateRoutePreservesAssignedHost(t *testing.T) {
@@ -320,4 +327,65 @@ func TestApplyOrRecreateRoutePreservesAssignedHost(t *testing.T) {
 	g.Expect(cl.Get(ctx, client.ObjectKey{Name: "apme-api", Namespace: "default"}, got)).To(Succeed())
 	host, _, _ := unstructured.NestedString(got.Object, "spec", "host")
 	g.Expect(host).To(Equal("apme-api-default.apps.cluster"))
+}
+
+func TestRouteAdmissionMessageIncludesRouterReason(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	scheme := routeScheme(t)
+	d := testDesired()
+	d.UI = false
+	route := manifests.APIRoute(d)
+	ingress := []interface{}{map[string]interface{}{
+		"host": d.RouteHost,
+		"conditions": []interface{}{map[string]interface{}{
+			"type":    "Admitted",
+			"status":  "False",
+			"reason":  "HostAlreadyClaimed",
+			"message": "route host is already claimed by another Route",
+		}},
+	}}
+	g.Expect(unstructured.SetNestedSlice(route.Object, ingress, "status", "ingress")).To(Succeed())
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(route).Build()
+	r := &ApmeReconciler{Client: cl, Scheme: scheme, HasRouteAPI: true}
+	msg := r.routeAdmissionMessage(ctx, d)
+	g.Expect(msg).To(ContainSubstring("HostAlreadyClaimed"))
+	g.Expect(msg).To(ContainSubstring("already claimed"))
+}
+
+func TestPatchStatusSurfacesRouteAdmissionFailure(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	scheme := routeScheme(t)
+	d := testDesired()
+	cr := &apmev1alpha1.Apme{ObjectMeta: metav1.ObjectMeta{Name: d.Name, Namespace: d.Namespace, UID: "uid-1"}}
+	ui := manifests.UIRoute(d)
+	admitted := []interface{}{map[string]interface{}{
+		"host": d.RouteHost,
+		"conditions": []interface{}{map[string]interface{}{
+			"type": "Admitted", "status": "True",
+		}},
+	}}
+	g.Expect(unstructured.SetNestedSlice(ui.Object, admitted, "status", "ingress")).To(Succeed())
+	g.Expect(controllerutil.SetControllerReference(cr, ui, scheme)).To(Succeed())
+	api := manifests.APIRoute(d)
+	notAdmitted := []interface{}{map[string]interface{}{
+		"host": d.RouteHost,
+		"conditions": []interface{}{map[string]interface{}{
+			"type": "Admitted", "status": "False", "reason": "HostAlreadyClaimed",
+			"message": "host is claimed by another Route",
+		}},
+	}}
+	g.Expect(unstructured.SetNestedSlice(api.Object, notAdmitted, "status", "ingress")).To(Succeed())
+	g.Expect(controllerutil.SetControllerReference(cr, api, scheme)).To(Succeed())
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cr, ui, api).WithStatusSubresource(cr).Build()
+	r := &ApmeReconciler{Client: cl, Scheme: scheme, HasRouteAPI: true}
+	g.Expect(r.patchStatus(ctx, cr, d, false, nil)).To(Succeed())
+	got := &apmev1alpha1.Apme{}
+	g.Expect(cl.Get(ctx, client.ObjectKeyFromObject(cr), got)).To(Succeed())
+	g.Expect(got.Status.URL).To(BeEmpty())
+	ready := statusCondition(got, "Ready")
+	g.Expect(ready).NotTo(BeNil())
+	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(ready.Message).To(ContainSubstring("HostAlreadyClaimed"))
 }

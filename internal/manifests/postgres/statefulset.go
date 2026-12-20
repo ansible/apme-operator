@@ -9,7 +9,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/ansible/apme-operator/internal/manifests/containers"
 	"github.com/ansible/apme-operator/internal/resolve"
@@ -22,6 +21,11 @@ const (
 	// ChecksumAnnotation rolls the StatefulSet when pod template inputs change.
 	ChecksumAnnotation = "apme.ansible.com/config-checksum"
 )
+
+// DataPVCName is the StatefulSet volumeClaimTemplate PVC name for ordinal 0.
+func DataPVCName(d resolve.Desired) string {
+	return "data-" + d.Name + "-postgres-0"
+}
 
 // NewSecret generates the once-created Postgres credentials Secret.
 func NewSecret(d resolve.Desired) (*corev1.Secret, error) {
@@ -40,6 +44,10 @@ func NewSecret(d resolve.Desired) (*corev1.Secret, error) {
 		// password to "***" and breaks authentication. ssl=verify-full needs no remap.
 		RawQuery: "ssl=verify-full",
 	}
+	hash, err := CredentialsHashValues(pgUser, pw, pgDB, u.String())
+	if err != nil {
+		return nil, err
+	}
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -50,6 +58,9 @@ func NewSecret(d resolve.Desired) (*corev1.Secret, error) {
 				"app.kubernetes.io/instance":   d.Name,
 				"app.kubernetes.io/managed-by": "apme-operator",
 				"app.kubernetes.io/component":  "postgres",
+			},
+			Annotations: map[string]string{
+				CredentialsHashAnnotation: hash,
 			},
 		},
 		Type: corev1.SecretTypeOpaque,
@@ -123,7 +134,6 @@ func StatefulSet(d resolve.Desired, checksum ...string) *appsv1.StatefulSet {
 		sc := d.PostgresStorageClass
 		pvcSpec.StorageClassName = &sc
 	}
-	port := intstr.FromInt32(5432)
 	automount := false
 	templateAnnotations := map[string]string{}
 	if len(checksum) > 0 && checksum[0] != "" {
@@ -145,7 +155,7 @@ func StatefulSet(d resolve.Desired, checksum ...string) *appsv1.StatefulSet {
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           d.Name,
 					AutomountServiceAccountToken: &automount,
-					SecurityContext:              containers.HardenedPodSecurityContext(),
+					SecurityContext:              containers.HardenedPodSecurityContext(d.PostgresSecurityContext),
 					ImagePullSecrets:             d.PullSecrets,
 					InitContainers: []corev1.Container{{
 						Name:            "postgres-tls-perms",
@@ -178,7 +188,9 @@ func StatefulSet(d resolve.Desired, checksum ...string) *appsv1.StatefulSet {
 						},
 						Resources: d.PostgresResources,
 						ReadinessProbe: &corev1.Probe{
-							ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: port}},
+							ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
+								Command: []string{"pg_isready", "-h", "127.0.0.1", "-p", "5432"},
+							}},
 							PeriodSeconds: 10,
 						},
 					}},

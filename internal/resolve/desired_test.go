@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	apmev1alpha1 "github.com/ansible/apme-operator/api/v1alpha1"
@@ -350,4 +351,111 @@ func TestValidateImagesOnlyUsedComponents(t *testing.T) {
 			t.Fatalf("ValidateImages(allowed plugin) = %v", err)
 		}
 	})
+}
+
+func assertSecurityContext(t *testing.T, label string, sc SecurityContextValues, wantUID int64, wantNonRoot bool) {
+	t.Helper()
+	if sc.RunAsUser == nil || *sc.RunAsUser != wantUID {
+		t.Errorf("%s runAsUser = %v, want %d", label, sc.RunAsUser, wantUID)
+	}
+	if sc.RunAsGroup == nil || *sc.RunAsGroup != wantUID {
+		t.Errorf("%s runAsGroup = %v, want %d", label, sc.RunAsGroup, wantUID)
+	}
+	if sc.FSGroup == nil || *sc.FSGroup != wantUID {
+		t.Errorf("%s fsGroup = %v, want %d", label, sc.FSGroup, wantUID)
+	}
+	if sc.RunAsNonRoot == nil || *sc.RunAsNonRoot != wantNonRoot {
+		t.Errorf("%s runAsNonRoot = %v, want %v", label, sc.RunAsNonRoot, wantNonRoot)
+	}
+}
+
+func TestSecurityContextDefaultsAndOverrides(t *testing.T) {
+	cr := &apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+	}
+	vanilla := From(cr)
+	assertSecurityContext(t, "vanilla APME", vanilla.PodSecurityContext, 1001, true)
+	assertSecurityContext(t, "vanilla Postgres", vanilla.PostgresSecurityContext, 26, true)
+
+	ocp := FromWithOptions(cr, Options{OpenShift: true})
+	for name, sc := range map[string]SecurityContextValues{
+		"apme":     ocp.PodSecurityContext,
+		"postgres": ocp.PostgresSecurityContext,
+	} {
+		if sc.RunAsUser != nil || sc.RunAsGroup != nil || sc.FSGroup != nil || sc.RunAsNonRoot != nil {
+			t.Fatalf("OpenShift %s defaults must leave SCC fields unset: %+v", name, sc)
+		}
+	}
+
+	uid := int64(2000)
+	cr.Spec.SecurityContext = apmev1alpha1.SecurityContextSpec{RunAsUser: &uid}
+	assertSecurityContext(t, "vanilla APME override", From(cr).PodSecurityContext, uid, true)
+	ocpCustom := FromWithOptions(cr, Options{OpenShift: true}).PodSecurityContext
+	if ocpCustom.RunAsUser == nil || *ocpCustom.RunAsUser != uid {
+		t.Fatalf("OpenShift explicit runAsUser lost: %+v", ocpCustom)
+	}
+	if ocpCustom.RunAsGroup != nil || ocpCustom.FSGroup != nil || ocpCustom.RunAsNonRoot != nil {
+		t.Fatalf("OpenShift unspecified override fields must stay nil: %+v", ocpCustom)
+	}
+}
+
+func TestExternalDatabaseURLValidation(t *testing.T) {
+	for _, valid := range []string{
+		"postgresql+asyncpg://apme:pw@db:5432/apme",
+		"postgresql+asyncpg://apme:pw@db/apme?ssl=verify-full",
+	} {
+		if err := ValidateExternalDatabaseURL(valid); err != nil {
+			t.Errorf("ValidateExternalDatabaseURL(%q) = %v, want nil", valid, err)
+		}
+	}
+	const secret = "topsecret-password"
+	for _, invalid := range []string{
+		"mysql://apme:" + secret + "@db:5432/apme",
+		"postgresql+asyncpg://apme:" + secret + "@db:5432",
+		"postgresql+asyncpg://apme:" + secret + "%zz@db:5432/apme",
+		" postgresql+asyncpg://apme:" + secret + "@db:5432/apme",
+	} {
+		err := ValidateExternalDatabaseURL(invalid)
+		if err == nil {
+			t.Errorf("ValidateExternalDatabaseURL(%q) = nil, want error", invalid)
+			continue
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error %q leaked secret", err)
+		}
+	}
+}
+
+func TestValidateStorageSizes(t *testing.T) {
+	d := From(&apmev1alpha1.Apme{ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"}})
+	if err := ValidateStorageSizes(d); err != nil {
+		t.Fatalf("default sizes rejected: %v", err)
+	}
+	d = From(&apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+		Spec: apmev1alpha1.ApmeSpec{
+			Storage: apmev1alpha1.StorageSpec{
+				Sessions: apmev1alpha1.PVCSpec{Size: resource.MustParse("-1Gi")},
+			},
+		},
+	})
+	if err := ValidateStorageSizes(d); err == nil || !strings.Contains(err.Error(), "spec.storage.sessions.size") {
+		t.Fatalf("negative size error = %v", err)
+	}
+}
+
+func TestExternalDatabaseCABundleDefaults(t *testing.T) {
+	cr := &apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+		Spec: apmev1alpha1.ApmeSpec{
+			Database: apmev1alpha1.DatabaseSpec{
+				ConnectionSecretRef:  apmev1alpha1.SecretKeyRef{Name: "ext-db"},
+				CABundleConfigMapRef: &apmev1alpha1.ConfigMapKeyRef{Name: "db-ca"},
+			},
+		},
+	}
+	d := From(cr)
+	if d.ExternalDBCAConfigMap != "db-ca" || d.ExternalDBCAKey != defaultCABundleKey || !d.DatabaseCABundleEnabled() {
+		t.Fatalf("external CA defaults = %q/%q enabled=%v", d.ExternalDBCAConfigMap, d.ExternalDBCAKey, d.DatabaseCABundleEnabled())
+	}
 }

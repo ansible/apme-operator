@@ -481,9 +481,27 @@ var _ = Describe("Secret rotation and validation", func() {
 		d := resolve.From(cr)
 		r := newReconciler()
 
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: cr.Name, Namespace: cr.Namespace},
+			Spec: appsv1.DeploymentSpec{
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "apme-sec-l10"}},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "apme-sec-l10"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "gateway", Image: "example/gateway:test"}}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, dep)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, dep) })
+		dep.Status.ObservedGeneration = dep.Generation
+		dep.Status.Replicas = 1
+		dep.Status.UpdatedReplicas = 1
+		dep.Status.ReadyReplicas = 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+
 		ready, msg := r.databaseReady(ctx, d)
 		Expect(ready).To(BeTrue(), msg)
-		Expect(msg).To(Equal("external secret present"))
+		Expect(msg).To(ContainSubstring("external database"))
 
 		current := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sec), current)).To(Succeed())

@@ -72,11 +72,7 @@ func (r *ApmeReconciler) ensureRoutes(ctx context.Context, cr *apmev1alpha1.Apme
 }
 
 func (r *ApmeReconciler) exposureRoutesAdmitted(ctx context.Context, d resolve.Desired) bool {
-	desiredRoutes := []*unstructured.Unstructured{manifests.APIRoute(d)}
-	if d.UI {
-		desiredRoutes = append([]*unstructured.Unstructured{manifests.UIRoute(d)}, desiredRoutes...)
-	}
-	for _, desired := range desiredRoutes {
+	for _, desired := range manifests.DesiredRoutes(d) {
 		route := newRoute()
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(desired), route); err != nil || routeNeedsRecreate(route, desired) {
 			return false
@@ -113,10 +109,10 @@ func wrapRouteApplyErr(err error, customHost string) error {
 		return err
 	}
 	msg := strings.ToLower(err.Error())
-	if customHost != "" || strings.Contains(msg, "custom-host") {
+	if strings.Contains(msg, "custom-host") || strings.Contains(msg, "set the host") || strings.Contains(msg, "host field") {
 		return &routePermissionError{err: err}
 	}
-	return fmt.Errorf("forbidden managing OpenShift Route (check ClusterRole for route.openshift.io/routes): %w", err)
+	return fmt.Errorf("forbidden managing OpenShift Route %q (check ClusterRole for route.openshift.io/routes): %w", customHost, err)
 }
 
 func (r *ApmeReconciler) applyOrRecreateRoute(ctx context.Context, owner *apmev1alpha1.Apme, desired *unstructured.Unstructured) error {
@@ -182,4 +178,54 @@ func (r *ApmeReconciler) deleteOwnedRoute(ctx context.Context, owner *apmev1alph
 		return nil
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, rt))
+}
+
+// routeAdmissionMessage explains why the desired Routes are not yet admitted,
+// including OpenShift router Admitted condition reason/message when available.
+func (r *ApmeReconciler) routeAdmissionMessage(ctx context.Context, d resolve.Desired) string {
+	for _, item := range manifests.DesiredRoutes(d) {
+		name := item.GetName()
+		route := newRoute()
+		if err := r.reader().Get(ctx, client.ObjectKey{Name: name, Namespace: d.Namespace}, route); err != nil {
+			if apierrors.IsNotFound(err) {
+				return fmt.Sprintf("Route %q not found yet", name)
+			}
+			return fmt.Sprintf("unable to read Route %q: %v", name, err)
+		}
+		if !route.GetDeletionTimestamp().IsZero() {
+			return fmt.Sprintf("Route %q is being deleted", name)
+		}
+		if routeNeedsRecreate(route, item) {
+			return fmt.Sprintf("Route %q is being recreated for updated exposure settings", name)
+		}
+		if routeAdmitted(route, d.RouteHost) {
+			continue
+		}
+		ingresses, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+		if len(ingresses) == 0 {
+			return fmt.Sprintf("Route %q is not yet admitted by the OpenShift router", name)
+		}
+		for _, value := range ingresses {
+			ingress, ok := value.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			conditions, _, _ := unstructured.NestedSlice(ingress, "conditions")
+			for _, cv := range conditions {
+				condition, ok := cv.(map[string]interface{})
+				if !ok || condition["type"] != "Admitted" || condition["status"] == "True" {
+					continue
+				}
+				reason, _ := condition["reason"].(string)
+				message, _ := condition["message"].(string)
+				detail := strings.TrimSpace(strings.Join([]string{reason, message}, ": "))
+				if detail == "" {
+					detail = "Admitted condition is not True"
+				}
+				return fmt.Sprintf("Route %q was not admitted: %s", name, detail)
+			}
+		}
+		return fmt.Sprintf("Route %q has not been admitted by the OpenShift router", name)
+	}
+	return ""
 }
