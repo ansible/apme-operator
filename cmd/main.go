@@ -73,6 +73,20 @@ func detectAPI(mapper apimeta.RESTMapper, gk schema.GroupKind) (present, known b
 	return false, false
 }
 
+func resolveCapabilities(hasRoute, routeKnown, hasSCC, sccKnown bool) (routeAPI, openShift bool) {
+	openShift = hasSCC
+	if !sccKnown {
+		// If discovery failed transiently on OCP, prefer OCP-safe behavior (leave
+		// SCC-managed securityContext fields unset) instead of injecting vanilla
+		// UID/GID/fsGroup values that restricted-v2 would reject.
+		openShift = true
+	}
+	if !routeKnown {
+		hasRoute = false
+	}
+	return hasRoute, openShift
+}
+
 // nolint:gocyclo
 func main() {
 	var metricsAddr string
@@ -224,21 +238,12 @@ func main() {
 	hasRoute, routeKnown := detectAPI(mgr.GetRESTMapper(), schema.GroupKind{Group: "route.openshift.io", Kind: "Route"})
 	sccGK := schema.GroupKind{Group: "security.openshift.io", Kind: "SecurityContextConstraints"}
 	hasSCC, sccKnown := detectAPI(mgr.GetRESTMapper(), sccGK)
-	openShift := hasSCC
-	if !sccKnown {
-		// If discovery failed transiently on OCP, prefer OCP-safe behavior (leave
-		// SCC-managed securityContext fields unset) instead of injecting vanilla
-		// UID/GID/fsGroup values that restricted-v2 would reject.
-		openShift = true
-	}
-	if !routeKnown && openShift {
-		hasRoute = true
-	}
+	routeAPI, openShift := resolveCapabilities(hasRoute, routeKnown, hasSCC, sccKnown)
 	if err := (&controller.ApmeReconciler{
 		Client:      mgr.GetClient(),
 		APIReader:   mgr.GetAPIReader(),
 		Scheme:      mgr.GetScheme(),
-		HasRouteAPI: hasRoute,
+		HasRouteAPI: routeAPI,
 		OpenShift:   openShift,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Apme")

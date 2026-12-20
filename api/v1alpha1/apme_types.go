@@ -393,6 +393,14 @@ type LocalObjectRef struct {
 type NetworkPolicySpec struct {
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
+	// AllowPluginProbePorts adds custom plugin sidecar TCP probe ports to the
+	// operator-owned APME NetworkPolicy ingress rules. Enabled defaults false.
+	// Enable only when your CNI enforces NetworkPolicy on kubelet/node probe
+	// traffic and you use custom plugin sidecars whose images cannot run an
+	// in-container exec probe; this exposes those plugin ports to the same
+	// unrestricted sources as Gateway :8080/UI :8081.
+	// +optional
+	AllowPluginProbePorts bool `json:"allowPluginProbePorts,omitempty"`
 }
 
 // GalaxyProxySpec controls the collection proxy's deployment settings.

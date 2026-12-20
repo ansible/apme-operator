@@ -2,6 +2,7 @@ package containers
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -222,13 +223,31 @@ func ValidateHardenedContainer(c corev1.Container) error {
 
 func TestBuiltInTCPProbesUseLoopbackExec(t *testing.T) {
 	d := resolve.Desired{Registry: "quay.io/ansible", Version: "test"}
-	for _, c := range []corev1.Container{Engine(d), Native(d), OPA(d), Ansible(d), Gitleaks(d), CollectionHealth(d), DepAudit(d), GalaxyProxy(d)} {
+	cases := map[string]struct {
+		container corev1.Container
+		port      string
+	}{
+		"50051": {Engine(d), "50051"},
+		"50055": {Native(d), "50055"},
+		"50054": {OPA(d), "50054"},
+		"50053": {Ansible(d), "50053"},
+		"50056": {Gitleaks(d), "50056"},
+		"50058": {CollectionHealth(d), "50058"},
+		"50059": {DepAudit(d), "50059"},
+		"8765":  {GalaxyProxy(d), "8765"},
+	}
+	for _, tc := range cases {
+		c := tc.container
 		for name, probe := range map[string]*corev1.Probe{"readiness": c.ReadinessProbe, "liveness": c.LivenessProbe} {
 			if probe == nil || probe.Exec == nil {
 				t.Fatalf("container %s %s probe must use loopback exec: %+v", c.Name, name, probe)
 			}
 			if probe.TCPSocket != nil {
 				t.Fatalf("container %s %s probe must not use TCPSocket under restrictive NetworkPolicy", c.Name, name)
+			}
+			if len(probe.Exec.Command) != 3 || probe.Exec.Command[0] != "/usr/bin/bash" ||
+				!strings.Contains(probe.Exec.Command[2], "127.0.0.1/"+tc.port) {
+				t.Fatalf("container %s %s probe command = %v, want loopback port %s", c.Name, name, probe.Exec.Command, tc.port)
 			}
 		}
 	}

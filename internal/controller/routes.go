@@ -72,11 +72,7 @@ func (r *ApmeReconciler) ensureRoutes(ctx context.Context, cr *apmev1alpha1.Apme
 }
 
 func (r *ApmeReconciler) exposureRoutesAdmitted(ctx context.Context, d resolve.Desired) bool {
-	desiredRoutes := []*unstructured.Unstructured{manifests.APIRoute(d)}
-	if d.UI {
-		desiredRoutes = append([]*unstructured.Unstructured{manifests.UIRoute(d)}, desiredRoutes...)
-	}
-	for _, desired := range desiredRoutes {
+	for _, desired := range manifests.DesiredRoutes(d) {
 		route := newRoute()
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(desired), route); err != nil || routeNeedsRecreate(route, desired) {
 			return false
@@ -187,16 +183,8 @@ func (r *ApmeReconciler) deleteOwnedRoute(ctx context.Context, owner *apmev1alph
 // routeAdmissionMessage explains why the desired Routes are not yet admitted,
 // including OpenShift router Admitted condition reason/message when available.
 func (r *ApmeReconciler) routeAdmissionMessage(ctx context.Context, d resolve.Desired) string {
-	type desiredRoute struct {
-		obj *unstructured.Unstructured
-	}
-	var desired []desiredRoute
-	if d.UI {
-		desired = append(desired, desiredRoute{obj: manifests.UIRoute(d)})
-	}
-	desired = append(desired, desiredRoute{obj: manifests.APIRoute(d)})
-	for _, item := range desired {
-		name := item.obj.GetName()
+	for _, item := range manifests.DesiredRoutes(d) {
+		name := item.GetName()
 		route := newRoute()
 		if err := r.reader().Get(ctx, client.ObjectKey{Name: name, Namespace: d.Namespace}, route); err != nil {
 			if apierrors.IsNotFound(err) {
@@ -207,7 +195,7 @@ func (r *ApmeReconciler) routeAdmissionMessage(ctx context.Context, d resolve.De
 		if !route.GetDeletionTimestamp().IsZero() {
 			return fmt.Sprintf("Route %q is being deleted", name)
 		}
-		if routeNeedsRecreate(route, item.obj) {
+		if routeNeedsRecreate(route, item) {
 			return fmt.Sprintf("Route %q is being recreated for updated exposure settings", name)
 		}
 		if routeAdmitted(route, d.RouteHost) {

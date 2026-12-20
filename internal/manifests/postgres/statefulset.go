@@ -22,6 +22,11 @@ const (
 	ChecksumAnnotation = "apme.ansible.com/config-checksum"
 )
 
+// DataPVCName is the StatefulSet volumeClaimTemplate PVC name for ordinal 0.
+func DataPVCName(d resolve.Desired) string {
+	return "data-" + d.Name + "-postgres-0"
+}
+
 // NewSecret generates the once-created Postgres credentials Secret.
 func NewSecret(d resolve.Desired) (*corev1.Secret, error) {
 	pw, err := randomPassword(24)

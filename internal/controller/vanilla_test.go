@@ -383,6 +383,8 @@ var _ = Describe("Vanilla Kubernetes and OpenShift parity", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("PEM"))
+		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
+		Expect(statusConditionOf(got, "Degraded").Reason).To(Equal("DatabaseError"))
 	})
 
 	It("rejects caBundleConfigMapRef in managed Postgres mode", func() {
@@ -467,6 +469,24 @@ var _ = Describe("Vanilla Kubernetes and OpenShift parity", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: nn})
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("operator-owned and immutable"))
+
+		By("regenerating credentials after retained managed Postgres state is deleted")
+		Expect(k8sClient.Get(ctx, stsKey, sts)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, sts)).To(Succeed())
+		reconcileN(ctx, r, nn, 2)
+		Expect(k8sClient.Get(ctx, secretKey, secret)).To(Succeed())
+		Expect(secret.Annotations).To(HaveKey(postgres.CredentialsHashAnnotation))
+		Expect(k8sClient.Get(ctx, stsKey, sts)).To(Succeed())
+
+		By("regenerating credentials after retained state is gone even for an inconsistent edit")
+		Expect(k8sClient.Get(ctx, secretKey, secret)).To(Succeed())
+		secret.Data["password"] = []byte("partial-edit-only")
+		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+		Expect(k8sClient.Get(ctx, stsKey, sts)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, sts)).To(Succeed())
+		reconcileN(ctx, r, nn, 2)
+		Expect(k8sClient.Get(ctx, secretKey, secret)).To(Succeed())
+		Expect(string(secret.Data["password"])).NotTo(Equal("partial-edit-only"))
 	})
 
 	It("surfaces managed Postgres pod failures in DatabaseReady and Degraded", func() {

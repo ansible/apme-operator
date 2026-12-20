@@ -55,6 +55,15 @@ func toUnstructuredStringMap(in map[string]string) map[string]interface{} {
 	return out
 }
 
+// DesiredRoutes returns the Routes desired for the active UI/API configuration.
+func DesiredRoutes(d resolve.Desired) []*unstructured.Unstructured {
+	var routes []*unstructured.Unstructured
+	if d.UI {
+		routes = append(routes, UIRoute(d))
+	}
+	return append(routes, APIRoute(d))
+}
+
 // UIRoute is the UI Route at / when UI is on.
 func UIRoute(d resolve.Desired) *unstructured.Unstructured {
 	return routeUnstructured(d.Name+"-ui", componentUI, d.RouteHost, d.Name+"-ui", "", d)

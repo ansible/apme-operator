@@ -39,3 +39,28 @@ func TestNetworkPolicyStaysNarrowForProbeSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkPolicyPluginProbePortsOptIn(t *testing.T) {
+	cr := &apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "default"},
+		Spec: apmev1alpha1.ApmeSpec{
+			Plugins:       []apmev1alpha1.PluginSpec{{Name: "orgpolicy", Image: "example/plugin:1"}},
+			NetworkPolicy: apmev1alpha1.NetworkPolicySpec{AllowPluginProbePorts: true},
+		},
+	}
+	d := resolve.From(cr)
+	allowed := map[int32]bool{}
+	for _, rule := range APMENetworkPolicy(d).Spec.Ingress {
+		for _, port := range rule.Ports {
+			if port.Port != nil {
+				allowed[port.Port.IntVal] = true
+			}
+		}
+	}
+	if !allowed[50100] {
+		t.Fatalf("opt-in plugin probe port 50100 missing; allowed=%v", allowed)
+	}
+	if allowed[50051] || allowed[8765] {
+		t.Fatalf("opt-in must only add plugin ports, allowed=%v", allowed)
+	}
+}

@@ -88,7 +88,7 @@ Samples in-repo:
 | `exposure.apiBaseURL` | Browser-facing origin of the Gateway API in headless mode (`components.ui: false`). **Required** when headless Route or Ingress exposure is enabled; ignored when UI is on |
 | `plugins` | Optional third-party Plugin sidecars; omitted/empty = none (see below) |
 | `database` | Managed Postgres unless `connectionSecretRef.name` is set |
-| `storage` | PVC sizes for sessions and Galaxy proxy cache, and an optional existing claim for Gateway Git fetches. Sizes can be increased; shrinking or changing `storageClass` is rejected; sizes must be positive |
+| `storage` | PVC sizes for sessions and Galaxy proxy cache, and an optional existing claim for Gateway Git fetches. Sizes can be increased; shrinking or changing `storageClass` is rejected; negative sizes are rejected and omitted/zero sizes use the defaults |
 | `securityContext` | Pod-level `runAsUser`, `runAsGroup`, `fsGroup`, `runAsNonRoot` for the APME Deployment. On vanilla Kubernetes defaults to 1001/1001/1001 and `runAsNonRoot: true`; on OpenShift defaults remain unset for the SCC namespace range |
 | `database.postgres.securityContext` | Pod-level security context for managed Postgres. Vanilla defaults 26/26/26 and `runAsNonRoot: true`; OpenShift defaults unset for SCC ranges |
 | `database.caBundleConfigMapRef` | External Postgres only: same-namespace PEM CA bundle ConfigMap/key (default key `ca-bundle.crt`) for TLS verification |
@@ -97,7 +97,7 @@ Samples in-repo:
 | `exposure.ingress` | Optional vanilla Kubernetes Ingress. The Ingress host is derived from the active origin; an IP origin produces a hostless Ingress. Ready/URL wait for an Ingress controller to populate `status.loadBalancer` |
 | `abbenay` | AI sidecar; **off** by default |
 | `resources` | Optional floor overrides applied to every APME container |
-| `networkPolicy` | Enabled by default |
+| `networkPolicy` | Enabled by default; only Gateway :8080 and UI :8081 are admitted. Set `networkPolicy.allowPluginProbePorts: true` to add custom plugin TCP probe ports when your CNI enforces NetworkPolicy on kubelet probes |
 
 Full schema: [`api/v1alpha1/apme_types.go`](../api/v1alpha1/apme_types.go) and the generated CRD under `config/crd/`.
 
@@ -110,8 +110,12 @@ Managed Postgres uses the dedicated `<name>` ServiceAccount.
 
 ### Platform defaults (OpenShift vs vanilla Kubernetes)
 
-The operator detects OpenShift capability (`route.openshift.io` and/or
-`security.openshift.io` APIs) at startup:
+The operator detects OpenShift capability from the `security.openshift.io`
+SCC API at startup (Route availability is detected separately from
+`route.openshift.io`). If API discovery fails transiently at startup it waits
+briefly and then defaults to OpenShift-safe behavior (SCC-managed fields left
+unset) rather than injecting vanilla UID/GID values that restricted-v2 could
+reject:
 
 - **OpenShift (default, primary runtime):** pod-level `runAsUser`, `runAsGroup`,
   `fsGroup`, and `runAsNonRoot` are left unset so the `restricted-v2` SCC assigns
@@ -152,8 +156,10 @@ Set all pod values to numeric non-root values for restricted Pod Security
 Admission. On OpenShift do not set values that fall outside the namespace SCC
 range; omit them to let SCC admission choose. Custom plugin and Postgres images
 must run with the configured UID/GID (the default Abbenay image resolves to UID
-1001 and works with the vanilla defaults; custom plugin images that hard-code a
-different UID require adjusting `spec.securityContext`).
+1001 and works with the vanilla defaults). `spec.securityContext` is pod-wide
+and applies to every container in the Simple pod, so it cannot vary per plugin;
+custom plugin images that hard-code a different UID must either support the
+configured UID or be paired with compatible container images.
 
 ### Gateway Git fetch storage
 
@@ -509,7 +515,7 @@ kubectl apply -n apme -f config/samples/apme_v1alpha1_apme_ingress.yaml
 kubectl get apme -n apme
 ```
 
-See [`config/samples/apme_v1alpha1_apme_ingress.yaml`](../config/samples/apme_v1alpha1_apme_ingress.yaml) for a complete Ingress CR with TLS/class/annotation notes and commented security-context overrides. Built-in container probes use loopback `exec` probes (and the managed Postgres readiness probe runs `pg_isready`) so the default NetworkPolicy only needs to admit Gateway :8080 and UI :8081; custom plugin sidecars still use a TCP probe, and clusters whose CNI enforces NetworkPolicy on kubelet probes should account for that port.
+See [`config/samples/apme_v1alpha1_apme_ingress.yaml`](../config/samples/apme_v1alpha1_apme_ingress.yaml) for a complete Ingress CR with TLS/class/annotation notes and commented security-context overrides. Built-in container probes use loopback `exec` probes (and the managed Postgres readiness probe runs `pg_isready`) so the default NetworkPolicy only needs to admit Gateway :8080 and UI :8081. Custom plugin sidecars still use a TCP probe; if your CNI enforces NetworkPolicy on kubelet probes, set `spec.networkPolicy.allowPluginProbePorts: true` (this admits the plugin ports from the same unrestricted sources as 8080/8081).
 
 ### Troubleshooting matrix
 

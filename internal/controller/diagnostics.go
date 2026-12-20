@@ -15,25 +15,28 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	apmev1alpha1 "github.com/ansible/apme-operator/api/v1alpha1"
+	"github.com/ansible/apme-operator/internal/manifests"
+	"github.com/ansible/apme-operator/internal/manifests/postgres"
 	"github.com/ansible/apme-operator/internal/resolve"
 )
 
 func postgresSelector(d resolve.Desired) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":      "apme",
-		"app.kubernetes.io/instance":  d.Name,
-		"app.kubernetes.io/component": "postgres",
+		"app.kubernetes.io/name":       "apme",
+		"app.kubernetes.io/instance":   d.Name,
+		"app.kubernetes.io/managed-by": "apme-operator",
+		"app.kubernetes.io/component":  "postgres",
 	}
 }
 
 // pvcIssue reports Pending/Lost/deleting operator-owned PVCs with an actionable message.
 func (r *ApmeReconciler) pvcIssue(ctx context.Context, d resolve.Desired) (string, string) {
-	names := []string{d.Name + "-sessions", d.Name + "-proxy-cache"}
+	names := []string{manifests.SessionsPVC(d).Name, manifests.ProxyCachePVC(d).Name}
 	if d.Abbenay && d.AbbenayPersist {
-		names = append(names, d.Name+"-abbenay-config")
+		names = append(names, manifests.AbbenayPVC(d).Name)
 	}
 	if d.DatabaseMode == apmev1alpha1.DatabaseManaged {
-		names = append(names, "data-"+d.Name+"-postgres-0")
+		names = append(names, postgres.DataPVCName(d))
 	}
 	for _, name := range names {
 		pvc := &corev1.PersistentVolumeClaim{}
@@ -49,7 +52,7 @@ func (r *ApmeReconciler) pvcIssue(ctx context.Context, d resolve.Desired) (strin
 		}
 		switch pvc.Status.Phase {
 		case corev1.ClaimPending:
-			return fmt.Sprintf("PVC %q is Pending; waiting for a StorageClass/volume to bind (configure storage.storageClass or a default StorageClass)", name), "StoragePending"
+			return fmt.Sprintf("PVC %q is Pending; waiting for a StorageClass/volume to bind (configure storage.sessions.storageClass, storage.proxyCache.storageClass, database.postgres.storage.storageClass, or a default StorageClass)", name), "StoragePending"
 		case corev1.ClaimLost:
 			return fmt.Sprintf("PVC %q is Lost; its backing volume is unavailable", name), "StorageLost"
 		}
@@ -120,7 +123,8 @@ func (r *ApmeReconciler) workloadIssue(ctx context.Context, namespace string, se
 
 func (r *ApmeReconciler) podEventIssue(ctx context.Context, pod *corev1.Pod) string {
 	events := &corev1.EventList{}
-	if err := r.reader().List(ctx, events, client.InNamespace(pod.Namespace)); err != nil {
+	if err := r.reader().List(ctx, events, client.InNamespace(pod.Namespace),
+		client.MatchingFields{"involvedObject.name": pod.Name, "involvedObject.kind": "Pod"}); err != nil {
 		return ""
 	}
 	sort.Slice(events.Items, func(i, j int) bool {
@@ -173,12 +177,13 @@ func isActionableEventReason(reason string) bool {
 // ingressStatus reports whether the managed Ingress has been served by an
 // Ingress controller (LoadBalancer/address populated) and returns details.
 func (r *ApmeReconciler) ingressStatus(ctx context.Context, d resolve.Desired) (bool, string) {
+	expected := manifests.Ingress(d)
 	ing := &networkingv1.Ingress{}
-	if err := r.reader().Get(ctx, types.NamespacedName{Name: d.Name, Namespace: d.Namespace}, ing); err != nil {
+	if err := r.reader().Get(ctx, types.NamespacedName{Name: expected.Name, Namespace: expected.Namespace}, ing); err != nil {
 		if apierrors.IsNotFound(err) {
-			return false, fmt.Sprintf("Ingress %q not found yet", d.Name)
+			return false, fmt.Sprintf("Ingress %q not found yet", expected.Name)
 		}
-		return false, fmt.Sprintf("unable to read Ingress %q: %v", d.Name, err)
+		return false, fmt.Sprintf("unable to read Ingress %q: %v", expected.Name, err)
 	}
 	if !ing.DeletionTimestamp.IsZero() {
 		return false, fmt.Sprintf("Ingress %q is being deleted", ing.Name)

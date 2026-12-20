@@ -24,6 +24,12 @@ rules:
   - ""
   resources:
   - events
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ""
+  resources:
   - pods
   verbs:
   - get

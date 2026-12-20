@@ -282,9 +282,10 @@ type Desired struct {
 	IngressAnnotations                 map[string]string
 	IngressTLSSecretName               string
 
-	NetworkPolicy bool
-	Resources     corev1.ResourceRequirements
-	ProxyEnv      []corev1.EnvVar
+	NetworkPolicy         bool
+	AllowPluginProbePorts bool
+	Resources             corev1.ResourceRequirements
+	ProxyEnv              []corev1.EnvVar
 }
 
 func defaultTrue(p *bool) bool {
@@ -309,32 +310,33 @@ func From(cr *apmev1alpha1.Apme) Desired {
 // FromWithOptions applies v1 defaults and platform-specific defaults to an Apme CR.
 func FromWithOptions(cr *apmev1alpha1.Apme, opts Options) Desired {
 	d := Desired{
-		Name:                 cr.Name,
-		Namespace:            cr.Namespace,
-		ProxyAdminTokenName:  cr.Name + "-proxy-admin",
-		ProxyAdminTokenKey:   "token",
-		GalaxyTLSVerify:      cr.Spec.GalaxyProxy.TLS.Verify,
-		Version:              cr.Spec.Version,
-		Registry:             normalizeRegistry(cr.Spec.Image.Registry),
-		PullPolicy:           cr.Spec.Image.PullPolicy,
-		PullSecrets:          cr.Spec.Image.PullSecrets,
-		Replicas:             cr.Spec.Replicas,
-		Gitleaks:             defaultTrue(cr.Spec.Components.Gitleaks),
-		CollectionHealth:     defaultTrue(cr.Spec.Components.CollectionHealth),
-		DepAudit:             defaultTrue(cr.Spec.Components.DepAudit),
-		UI:                   defaultTrue(cr.Spec.Components.UI),
-		Abbenay:              cr.Spec.Abbenay.Enabled,
-		AbbenayTokenName:     cr.Spec.Abbenay.TokenSecretRef.Name,
-		AbbenayTokenKey:      cr.Spec.Abbenay.TokenSecretRef.Key,
-		AbbenayConfigMap:     cr.Spec.Abbenay.ConfigMapRef.Name,
-		NetworkPolicy:        defaultTrue(cr.Spec.NetworkPolicy.Enabled),
-		Resources:            cr.Spec.Resources,
-		UIBaseURL:            cr.Spec.Exposure.UIBaseURL,
-		APIBaseURL:           cr.Spec.Exposure.APIBaseURL,
-		IngressEnabled:       cr.Spec.Exposure.Ingress.Enabled,
-		IngressClassName:     cr.Spec.Exposure.Ingress.ClassName,
-		IngressAnnotations:   cr.Spec.Exposure.Ingress.Annotations,
-		IngressTLSSecretName: cr.Spec.Exposure.Ingress.TLSSecretName,
+		Name:                  cr.Name,
+		Namespace:             cr.Namespace,
+		ProxyAdminTokenName:   cr.Name + "-proxy-admin",
+		ProxyAdminTokenKey:    "token",
+		GalaxyTLSVerify:       cr.Spec.GalaxyProxy.TLS.Verify,
+		Version:               cr.Spec.Version,
+		Registry:              normalizeRegistry(cr.Spec.Image.Registry),
+		PullPolicy:            cr.Spec.Image.PullPolicy,
+		PullSecrets:           cr.Spec.Image.PullSecrets,
+		Replicas:              cr.Spec.Replicas,
+		Gitleaks:              defaultTrue(cr.Spec.Components.Gitleaks),
+		CollectionHealth:      defaultTrue(cr.Spec.Components.CollectionHealth),
+		DepAudit:              defaultTrue(cr.Spec.Components.DepAudit),
+		UI:                    defaultTrue(cr.Spec.Components.UI),
+		Abbenay:               cr.Spec.Abbenay.Enabled,
+		AbbenayTokenName:      cr.Spec.Abbenay.TokenSecretRef.Name,
+		AbbenayTokenKey:       cr.Spec.Abbenay.TokenSecretRef.Key,
+		AbbenayConfigMap:      cr.Spec.Abbenay.ConfigMapRef.Name,
+		NetworkPolicy:         defaultTrue(cr.Spec.NetworkPolicy.Enabled),
+		AllowPluginProbePorts: cr.Spec.NetworkPolicy.AllowPluginProbePorts,
+		Resources:             cr.Spec.Resources,
+		UIBaseURL:             cr.Spec.Exposure.UIBaseURL,
+		APIBaseURL:            cr.Spec.Exposure.APIBaseURL,
+		IngressEnabled:        cr.Spec.Exposure.Ingress.Enabled,
+		IngressClassName:      cr.Spec.Exposure.Ingress.ClassName,
+		IngressAnnotations:    cr.Spec.Exposure.Ingress.Annotations,
+		IngressTLSSecretName:  cr.Spec.Exposure.Ingress.TLSSecretName,
 	}
 
 	if d.Version == "" {

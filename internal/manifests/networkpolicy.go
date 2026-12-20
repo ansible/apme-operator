@@ -31,6 +31,13 @@ func APMENetworkPolicy(d resolve.Desired) *networkingv1.NetworkPolicy {
 			Ports: []networkingv1.NetworkPolicyPort{tcpNPPort(8081)},
 		})
 	}
+	if d.AllowPluginProbePorts && len(d.Plugins) > 0 {
+		ports := make([]networkingv1.NetworkPolicyPort, 0, len(d.Plugins))
+		for _, plugin := range d.Plugins {
+			ports = append(ports, tcpNPPort(plugin.Port))
+		}
+		ingress = append(ingress, networkingv1.NetworkPolicyIngressRule{Ports: ports})
+	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   typeMeta("NetworkPolicy", "networking.k8s.io/v1"),
 		ObjectMeta: meta(d.Name+"-engine", d.Namespace, componentEngine, d),

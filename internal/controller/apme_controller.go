@@ -43,6 +43,7 @@ const (
 	requeueStatus     = 20 * time.Second
 	reasonWorkload    = "WorkloadError"
 	reasonImagePull   = "ImagePullError"
+	reasonDatabase    = "DatabaseError"
 )
 
 // errRetainedPostgresState marks missing managed Postgres credentials while
@@ -82,7 +83,7 @@ func (r *ApmeReconciler) reader() client.Reader {
 // +kubebuilder:rbac:groups=apme.ansible.com,resources=apmes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=core,resources=serviceaccounts;services;configmaps;secrets;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
-// +kubebuilder:rbac:groups=core,resources=events,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core,resources=events,verbs=get;list
 // +kubebuilder:rbac:groups=apps,resources=deployments;statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies;ingresses,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=route.openshift.io,resources=routes,verbs=get;list;watch;create;update;patch;delete
@@ -601,7 +602,7 @@ func (r *ApmeReconciler) retainedManagedPostgresState(ctx context.Context, d res
 	} else if !apierrors.IsNotFound(err) {
 		return "", err
 	}
-	pvcName := "data-" + d.Name + "-postgres-0"
+	pvcName := postgres.DataPVCName(d)
 	pvc := &corev1.PersistentVolumeClaim{}
 	if err := reader.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: d.Namespace}, pvc); err == nil {
 		return fmt.Sprintf("retained PVC %q", pvcName), nil
@@ -616,16 +617,23 @@ func (r *ApmeReconciler) reconcileManagedPostgresSecret(ctx context.Context, d r
 	if err != nil {
 		return "", err
 	}
-	updated, err := postgres.WithVerifyFullTLS(string(raw))
-	if err != nil {
-		return "", fmt.Errorf("update postgres database URL in secret %q: %w", sec.Name, err)
-	}
+	updated, updateErr := postgres.WithVerifyFullTLS(string(raw))
 	username, _ := secretKeyValue(sec, "username")
 	password, _ := secretKeyValue(sec, "password")
 	database, _ := secretKeyValue(sec, "database")
-	hash, err := postgres.CredentialsHashValues(string(username), string(password), string(database), updated)
-	if err != nil {
-		return "", fmt.Errorf("managed postgres secret %q: %w", sec.Name, err)
+	hash, hashErr := postgres.CredentialsHashValues(string(username), string(password), string(database), updated)
+	if updateErr != nil || hashErr != nil {
+		retained, retainedErr := r.retainedManagedPostgresState(ctx, d)
+		if retainedErr != nil {
+			return "", retainedErr
+		}
+		if retained == "" {
+			return r.replaceManagedPostgresSecret(ctx, d, sec)
+		}
+		if updateErr != nil {
+			return "", fmt.Errorf("update postgres database URL in secret %q: %w", sec.Name, updateErr)
+		}
+		return "", fmt.Errorf("managed postgres secret %q: %w", sec.Name, hashErr)
 	}
 	storedHash := ""
 	if sec.Annotations != nil {
@@ -641,7 +649,17 @@ func (r *ApmeReconciler) reconcileManagedPostgresSecret(ctx context.Context, d r
 		return "", err
 	}
 	if (storedHash != "" && storedHash != hash) || (stsHash != "" && stsHash != hash) {
-		return "", fmt.Errorf("managed Postgres credentials secret %q was modified; username, password, database, and database-url are operator-owned and immutable to avoid breaking Gateway/Postgres authentication. Restore the original values, or delete the managed Postgres StatefulSet and retained data PVC to recreate the database", sec.Name)
+		retained, err := r.retainedManagedPostgresState(ctx, d)
+		if err != nil {
+			return "", err
+		}
+		if retained != "" {
+			return "", fmt.Errorf("managed Postgres credentials secret %q was modified; username, password, database, and database-url are operator-owned and immutable to avoid breaking Gateway/Postgres authentication. Restore the original values, or delete the managed Postgres StatefulSet and retained data PVC to recreate the database", sec.Name)
+		}
+		// No retained managed Postgres state remains: regenerate fresh credentials
+		// so the documented delete-StatefulSet/PVC recovery path is not deadlocked
+		// by the stale Secret.
+		return r.replaceManagedPostgresSecret(ctx, d, sec)
 	}
 	changed := false
 	if updated != string(raw) {
@@ -665,6 +683,31 @@ func (r *ApmeReconciler) reconcileManagedPostgresSecret(ctx context.Context, d r
 		}
 	}
 	return hash, nil
+}
+
+func (r *ApmeReconciler) replaceManagedPostgresSecret(ctx context.Context, d resolve.Desired, sec *corev1.Secret) (string, error) {
+	fresh, err := postgres.NewSecret(d)
+	if err != nil {
+		return "", err
+	}
+	freshHash := fresh.Annotations[postgres.CredentialsHashAnnotation]
+	data := make(map[string][]byte, len(fresh.Data)+len(fresh.StringData))
+	for key, value := range fresh.Data {
+		data[key] = append([]byte(nil), value...)
+	}
+	for key, value := range fresh.StringData {
+		data[key] = []byte(value)
+	}
+	sec.StringData = nil
+	sec.Data = data
+	if sec.Annotations == nil {
+		sec.Annotations = map[string]string{}
+	}
+	sec.Annotations[postgres.CredentialsHashAnnotation] = freshHash
+	if err := r.Update(ctx, sec); err != nil {
+		return "", err
+	}
+	return freshHash, nil
 }
 
 func (r *ApmeReconciler) externalDatabaseURL(ctx context.Context, d resolve.Desired) (string, error) {
@@ -869,7 +912,7 @@ func (r *ApmeReconciler) managedPostgresExists(ctx context.Context, owner *apmev
 		{name: base + "-tls", obj: &corev1.Secret{}, ownedOnly: true},
 		{name: base + "-ssl", obj: &corev1.ConfigMap{}, ownedOnly: true},
 		{name: base, obj: &networkingv1.NetworkPolicy{}, ownedOnly: true},
-		{name: "data-" + base + "-0", obj: &corev1.PersistentVolumeClaim{}},
+		{name: postgres.DataPVCName(d), obj: &corev1.PersistentVolumeClaim{}},
 	}
 	for _, check := range checks {
 		if err := r.reader().Get(ctx, types.NamespacedName{Name: check.name, Namespace: d.Namespace}, check.obj); err != nil {
@@ -949,6 +992,8 @@ func (r *ApmeReconciler) patchStatus(ctx context.Context, cr *apmev1alpha1.Apme,
 		set(condDegraded, metav1.ConditionTrue, "RoutePermissionDenied", recErr.Error())
 	} else if isRouteAPINotAvailable(recErr) {
 		set(condDegraded, metav1.ConditionTrue, "RouteAPINotAvailable", recErr.Error())
+	} else if dbReason == reasonDatabase && recErr != nil {
+		set(condDegraded, metav1.ConditionTrue, reasonDatabase, recErr.Error())
 	} else if recErr != nil {
 		set(condDegraded, metav1.ConditionTrue, "ReconcileError", recErr.Error())
 	} else if imagePull && depReason == "" {
@@ -1016,11 +1061,11 @@ func (r *ApmeReconciler) databaseReady(ctx context.Context, d resolve.Desired) (
 func (r *ApmeReconciler) databaseStatus(ctx context.Context, d resolve.Desired) (bool, string, string) {
 	if d.DatabaseMode == apmev1alpha1.DatabaseExternal {
 		if _, err := r.externalDatabaseURL(ctx, d); err != nil {
-			return false, err.Error(), "DatabaseError"
+			return false, err.Error(), reasonDatabase
 		}
 		if d.ExternalDBCAConfigMap != "" {
 			if _, err := r.loadCABundle(ctx, d.Namespace, d.ExternalDBCAConfigMap, d.ExternalDBCAKey, "external Postgres CA"); err != nil {
-				return false, err.Error(), "DatabaseError"
+				return false, err.Error(), reasonDatabase
 			}
 		}
 		if !r.deploymentStatusReady(ctx, d) {
