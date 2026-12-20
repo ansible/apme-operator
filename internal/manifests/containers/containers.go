@@ -314,8 +314,9 @@ func Gateway(d resolve.Desired) corev1.Container {
 		e = append(e, corev1.EnvVar{Name: "APME_GIT_FETCH_ROOT", Value: gitFetchRoot})
 		mounts = append(mounts, corev1.VolumeMount{Name: GitFetchVolumeName, MountPath: gitFetchRoot})
 	}
-	if d.GeneratePostgres {
-		// Managed Postgres: trust the operator/user CA while keeping system CAs via init-built bundle.
+	if d.DatabaseCABundleEnabled() {
+		// Managed or external Postgres with a CA bundle: trust the DB CA while keeping
+		// system CAs via the init-built bundle.
 		// SSL_CERT_FILE covers outbound HTTPS; PGSSLROOTCERT is what asyncpg/libpq use for
 		// sslmode=verify-full (SSL_CERT_FILE alone is ignored and asyncpg falls back to
 		// ~/.postgresql/root.crt, which does not exist in the Gateway image).

@@ -50,7 +50,7 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 	if d.GalaxyCAConfigMap != "" {
 		inits = append(inits, containers.InitGalaxyCABundle(d))
 	}
-	if d.GeneratePostgres {
+	if d.DatabaseCABundleEnabled() {
 		inits = append(inits, containers.InitDBCABundle(d))
 	}
 	if d.Abbenay {
@@ -88,17 +88,21 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 			},
 		})
 	}
-	if d.GeneratePostgres {
+	if d.DatabaseCABundleEnabled() {
+		var source corev1.VolumeSource
+		if d.GeneratePostgres {
+			source.Secret = &corev1.SecretVolumeSource{
+				SecretName: d.PostgresTLSSecretName,
+				Items:      []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+			}
+		} else {
+			source.ConfigMap = &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: d.ExternalDBCAConfigMap},
+				Items:                []corev1.KeyToPath{{Key: d.ExternalDBCAKey, Path: "ca.crt"}},
+			}
+		}
 		vols = append(vols,
-			corev1.Volume{
-				Name: "db-ca",
-				VolumeSource: corev1.VolumeSource{
-					Secret: &corev1.SecretVolumeSource{
-						SecretName: d.PostgresTLSSecretName,
-						Items:      []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
-					},
-				},
-			},
+			corev1.Volume{Name: "db-ca", VolumeSource: source},
 			emptyVol("db-ca-bundle"),
 		)
 	}
@@ -138,7 +142,7 @@ func Deployment(d resolve.Desired, checksum string) *appsv1.Deployment {
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           d.Name,
 					AutomountServiceAccountToken: &automount,
-					SecurityContext:              containers.HardenedPodSecurityContext(),
+					SecurityContext:              containers.HardenedPodSecurityContext(d.PodSecurityContext),
 					ImagePullSecrets:             d.PullSecrets,
 					InitContainers:               inits,
 					Containers:                   cs,

@@ -4,7 +4,7 @@ Build, deploy, and test the APME Operator locally.
 
 ## Prerequisites
 
-- Go **1.26+** (see `go.mod`); the devcontainer pins Go 1.26.7 and kind/kubebuilder/kubectl versions
+- Go **1.26.7** (see `go.mod`; the devcontainer and CI pin Go 1.26.7). Newer Go releases may require a matching golangci-lint upgrade.
 - `kubectl` / `oc` and access to a cluster (OpenShift preferred for Routes)
 - A container runtime for images (`docker` or `podman`; Makefile uses `CONTAINER_TOOL`)
 - Optional: [prek](https://github.com/j178/prek) for git hooks — `uv tool install prek && prek install` (runs the same lint path as CI)

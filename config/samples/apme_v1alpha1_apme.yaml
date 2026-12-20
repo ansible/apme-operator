@@ -23,7 +23,10 @@ spec:
     depAudit: true
     ui: true
   exposure:
-    # Browser origin of the RHDH Local UI; also selects the Route hostname.
+    # Replace with the HTTPS origin users visit (must resolve to the OpenShift
+    # router and be covered by its certificate for the derived Route host).
+    # On vanilla Kubernetes use apme_v1alpha1_apme_ingress.yaml instead:
+    # route.enabled requires the OpenShift Route API.
     uiBaseURL: https://apme.apps.example.com
     route:
       enabled: true

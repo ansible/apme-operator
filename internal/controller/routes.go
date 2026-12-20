@@ -183,3 +183,61 @@ func (r *ApmeReconciler) deleteOwnedRoute(ctx context.Context, owner *apmev1alph
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, rt))
 }
+
+// routeAdmissionMessage explains why the desired Routes are not yet admitted,
+// including OpenShift router Admitted condition reason/message when available.
+func (r *ApmeReconciler) routeAdmissionMessage(ctx context.Context, d resolve.Desired) string {
+	type desiredRoute struct {
+		obj *unstructured.Unstructured
+	}
+	var desired []desiredRoute
+	if d.UI {
+		desired = append(desired, desiredRoute{obj: manifests.UIRoute(d)})
+	}
+	desired = append(desired, desiredRoute{obj: manifests.APIRoute(d)})
+	for _, item := range desired {
+		name := item.obj.GetName()
+		route := newRoute()
+		if err := r.reader().Get(ctx, client.ObjectKey{Name: name, Namespace: d.Namespace}, route); err != nil {
+			if apierrors.IsNotFound(err) {
+				return fmt.Sprintf("Route %q not found yet", name)
+			}
+			return fmt.Sprintf("unable to read Route %q: %v", name, err)
+		}
+		if !route.GetDeletionTimestamp().IsZero() {
+			return fmt.Sprintf("Route %q is being deleted", name)
+		}
+		if routeNeedsRecreate(route, item.obj) {
+			return fmt.Sprintf("Route %q is being recreated for updated exposure settings", name)
+		}
+		if routeAdmitted(route, d.RouteHost) {
+			continue
+		}
+		ingresses, _, _ := unstructured.NestedSlice(route.Object, "status", "ingress")
+		if len(ingresses) == 0 {
+			return fmt.Sprintf("Route %q is not yet admitted by the OpenShift router", name)
+		}
+		for _, value := range ingresses {
+			ingress, ok := value.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			conditions, _, _ := unstructured.NestedSlice(ingress, "conditions")
+			for _, cv := range conditions {
+				condition, ok := cv.(map[string]interface{})
+				if !ok || condition["type"] != "Admitted" || condition["status"] == "True" {
+					continue
+				}
+				reason, _ := condition["reason"].(string)
+				message, _ := condition["message"].(string)
+				detail := strings.TrimSpace(strings.Join([]string{reason, message}, ": "))
+				if detail == "" {
+					detail = "Admitted condition is not True"
+				}
+				return fmt.Sprintf("Route %q was not admitted: %s", name, detail)
+			}
+		}
+		return fmt.Sprintf("Route %q has not been admitted by the OpenShift router", name)
+	}
+	return ""
+}

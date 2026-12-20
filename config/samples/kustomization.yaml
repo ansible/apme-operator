@@ -1,6 +1,9 @@
 ## Append samples of your project ##
+# Create the namespace first: kubectl create namespace apme
+namespace: apme
 resources:
 - apme_v1alpha1_apme.yaml
 - apme_v1alpha1_apme_external.yaml
+- apme_v1alpha1_apme_ingress.yaml
 - apme_v1alpha1_apme_plugins.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

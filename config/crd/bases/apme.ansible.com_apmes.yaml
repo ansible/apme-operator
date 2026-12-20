@@ -115,6 +115,25 @@ spec:
                 description: Database selects managed Postgres (default) or an external
                   Secret.
                 properties:
+                  caBundleConfigMapRef:
+                    description: |-
+                      CABundleConfigMapRef optionally references a same-namespace ConfigMap
+                      containing a PEM CA bundle to trust for external Postgres TLS
+                      verification (for example with ssl=verify-full). Key defaults to
+                      ca-bundle.crt. Only valid in External mode.
+                    properties:
+                      key:
+                        default: ca-bundle.crt
+                        description: Key defaults ca-bundle.crt.
+                        minLength: 1
+                        pattern: ^[A-Za-z0-9._-]+$
+                        type: string
+                      name:
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
                   connectionSecretRef:
                     description: ConnectionSecretRef, when name is set, is External
                       mode. Key defaults to database-url.
@@ -188,6 +207,42 @@ spec:
                               otherwise to an implementation-defined value. Requests cannot exceed Limits.
                               More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                             type: object
+                        type: object
+                      securityContext:
+                        description: |-
+                          SecurityContext configures pod-level UID/GID/fsGroup for managed Postgres.
+                          Omitted fields default on vanilla Kubernetes to 26/26/26 with
+                          runAsNonRoot=true and remain unset on OpenShift for restricted-v2 SCC ranges.
+                        properties:
+                          fsGroup:
+                            description: |-
+                              FSGroup is the supplemental group applied to mounted volumes (including PVCs).
+                              On vanilla Kubernetes defaults to the effective runAsUser (1001 APME or 26 Postgres).
+                              On OpenShift leave unset so the SCC assigns the namespace fsGroup range.
+                            format: int64
+                            minimum: 0
+                            type: integer
+                          runAsGroup:
+                            description: |-
+                              RunAsGroup is the numeric primary GID for all containers in the pod.
+                              On vanilla Kubernetes defaults to the effective runAsUser (1001 APME or 26 Postgres).
+                              On OpenShift leave unset to use the SCC-assigned namespace range.
+                            format: int64
+                            minimum: 0
+                            type: integer
+                          runAsNonRoot:
+                            description: |-
+                              RunAsNonRoot enforces non-root containers. On vanilla Kubernetes defaults true.
+                              On OpenShift leave unset; the restricted-v2 SCC enforces non-root with a numeric UID.
+                            type: boolean
+                          runAsUser:
+                            description: |-
+                              RunAsUser is the numeric UID for all containers in the pod.
+                              On vanilla Kubernetes defaults to 1001 for APME pods and 26 for managed Postgres.
+                              On OpenShift leave unset to use the SCC-assigned namespace range.
+                            format: int64
+                            minimum: 1
+                            type: integer
                         type: object
                       storage:
                         description: Storage for the Postgres PVC.
@@ -273,9 +328,19 @@ spec:
                         properties:
                           insecureEdgeTerminationPolicy:
                             default: Redirect
+                            description: InsecureEdgeTerminationPolicy controls plain
+                              HTTP handling on the edge Route.
+                            enum:
+                            - None
+                            - Allow
+                            - Redirect
                             type: string
                           termination:
                             default: edge
+                            description: Termination is the Route TLS termination
+                              mode. Only edge is supported.
+                            enum:
+                            - edge
                             type: string
                         type: object
                     type: object
@@ -472,6 +537,45 @@ spec:
                       otherwise to an implementation-defined value. Requests cannot exceed Limits.
                       More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                     type: object
+                type: object
+              securityContext:
+                description: |-
+                  SecurityContext configures pod-level runAsUser, runAsGroup, fsGroup, and
+                  runAsNonRoot for the APME Deployment. On OpenShift leave unset so the
+                  restricted-v2 SCC assigns namespace UID/GID/fsGroup ranges. On vanilla
+                  Kubernetes unset fields default to UID/GID/fsGroup 1001 and
+                  runAsNonRoot=true so the default images can write PVCs and pass the
+                  restricted Pod Security Standard.
+                properties:
+                  fsGroup:
+                    description: |-
+                      FSGroup is the supplemental group applied to mounted volumes (including PVCs).
+                      On vanilla Kubernetes defaults to the effective runAsUser (1001 APME or 26 Postgres).
+                      On OpenShift leave unset so the SCC assigns the namespace fsGroup range.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  runAsGroup:
+                    description: |-
+                      RunAsGroup is the numeric primary GID for all containers in the pod.
+                      On vanilla Kubernetes defaults to the effective runAsUser (1001 APME or 26 Postgres).
+                      On OpenShift leave unset to use the SCC-assigned namespace range.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  runAsNonRoot:
+                    description: |-
+                      RunAsNonRoot enforces non-root containers. On vanilla Kubernetes defaults true.
+                      On OpenShift leave unset; the restricted-v2 SCC enforces non-root with a numeric UID.
+                    type: boolean
+                  runAsUser:
+                    description: |-
+                      RunAsUser is the numeric UID for all containers in the pod.
+                      On vanilla Kubernetes defaults to 1001 for APME pods and 26 for managed Postgres.
+                      On OpenShift leave unset to use the SCC-assigned namespace range.
+                    format: int64
+                    minimum: 1
+                    type: integer
                 type: object
               storage:
                 description: Storage configures PVCs for sessions, Galaxy proxy cache,

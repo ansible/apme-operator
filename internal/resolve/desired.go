@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	pluginPortMin int32 = 50100
-	pluginPortMax int32 = 50199
+	pluginPortMin      int32  = 50100
+	pluginPortMax      int32  = 50199
+	defaultCABundleKey string = "ca-bundle.crt"
 )
 
 // APMEAllowedRegistriesEnv is the env var for optional image registry allowlist (comma-separated, e.g. "quay.io/ansible,registry.redhat.io").
@@ -186,6 +187,21 @@ type ResolvedPlugin struct {
 	ConfigMapName string
 }
 
+// Options controls platform-specific defaults.
+type Options struct {
+	// OpenShift leaves SCC-managed pod security context fields unset by default
+	// so restricted-v2 can assign namespace UID/GID/fsGroup ranges.
+	OpenShift bool
+}
+
+// SecurityContextValues is the resolved pod-level security context for an operand.
+type SecurityContextValues struct {
+	RunAsNonRoot *bool
+	RunAsUser    *int64
+	RunAsGroup   *int64
+	FSGroup      *int64
+}
+
 // Desired is the fully defaulted intent for one Apme instance.
 type Desired struct {
 	Name      string
@@ -239,6 +255,21 @@ type Desired struct {
 	// automatically renew (before expiry) PostgresTLSSecretName.
 	GeneratePostgresTLS bool
 
+	// ExternalDBCAConfigMap/ExternalDBCAKey optionally supply a PEM CA bundle for
+	// verifying external Postgres TLS connections.
+	ExternalDBCAConfigMap string
+	ExternalDBCAKey       string
+
+	// OpenShift records platform capability detection for manifest differences
+	// that must preserve OpenShift behavior (for example NetworkPolicy ports).
+	OpenShift bool
+
+	// PodSecurityContext and PostgresSecurityContext are resolved pod-level
+	// security contexts. On OpenShift defaults are unset for SCC ranges; explicit
+	// CR values are still honored.
+	PodSecurityContext      SecurityContextValues
+	PostgresSecurityContext SecurityContextValues
+
 	SessionsSize           resource.Quantity
 	SessionsStorageClass   string
 	ProxyCacheSize         resource.Quantity
@@ -274,10 +305,16 @@ func qtyOr(q resource.Quantity, def string) resource.Quantity {
 	return q
 }
 
-// From applies v1 defaults to an Apme CR.
+// From applies v1 defaults to an Apme CR for a vanilla Kubernetes cluster.
 func From(cr *apmev1alpha1.Apme) Desired {
+	return FromWithOptions(cr, Options{})
+}
+
+// FromWithOptions applies v1 defaults and platform-specific defaults to an Apme CR.
+func FromWithOptions(cr *apmev1alpha1.Apme, opts Options) Desired {
 	d := Desired{
 		Name:                 cr.Name,
+		OpenShift:            opts.OpenShift,
 		Namespace:            cr.Namespace,
 		ProxyAdminTokenName:  cr.Name + "-proxy-admin",
 		ProxyAdminTokenKey:   "token",
@@ -313,7 +350,7 @@ func From(cr *apmev1alpha1.Apme) Desired {
 		d.GalaxyCAKey = ref.Key
 	}
 	if d.GalaxyCAKey == "" {
-		d.GalaxyCAKey = "ca-bundle.crt"
+		d.GalaxyCAKey = defaultCABundleKey
 	}
 	if d.Registry == "" {
 		d.Registry = apmev1alpha1.DefaultRegistry
@@ -341,6 +378,13 @@ func From(cr *apmev1alpha1.Apme) Desired {
 	d.ProxyCacheStorageClass = cr.Spec.Storage.ProxyCache.StorageClass
 	d.GitFetchClaimName = cr.Spec.Storage.GitFetchClaimName
 
+	if ref := cr.Spec.Database.CABundleConfigMapRef; ref != nil {
+		d.ExternalDBCAConfigMap = ref.Name
+		d.ExternalDBCAKey = ref.Key
+		if d.ExternalDBCAKey == "" {
+			d.ExternalDBCAKey = defaultCABundleKey
+		}
+	}
 	if cr.Spec.Database.ConnectionSecretRef.Name != "" {
 		d.DatabaseMode = apmev1alpha1.DatabaseExternal
 		d.DatabaseSecretName = cr.Spec.Database.ConnectionSecretRef.Name
@@ -360,12 +404,14 @@ func From(cr *apmev1alpha1.Apme) Desired {
 		d.PostgresSize = qtyOr(cr.Spec.Database.Postgres.Storage.Size, "10Gi")
 		d.PostgresStorageClass = cr.Spec.Database.Postgres.Storage.StorageClass
 		d.PostgresResources = cr.Spec.Database.Postgres.Resources
+		d.PostgresSecurityContext = resolveSecurityContext(cr.Spec.Database.Postgres.SecurityContext, opts.OpenShift, 26)
 		d.PostgresTLSSecretName = cr.Spec.Database.Postgres.TLS.SecretName
 		if d.PostgresTLSSecretName == "" {
 			d.GeneratePostgresTLS = true
 			d.PostgresTLSSecretName = cr.Name + "-postgres-tls"
 		}
 	}
+	d.PodSecurityContext = resolveSecurityContext(cr.Spec.SecurityContext, opts.OpenShift, 1001)
 
 	if d.Abbenay {
 		d.AbbenayImage = cr.Spec.Abbenay.Image
@@ -446,6 +492,108 @@ func clusterProxyEnv() []corev1.EnvVar {
 		}
 	}
 	return out
+}
+
+func resolveSecurityContext(spec apmev1alpha1.SecurityContextSpec, openShift bool, defaultUID int64) SecurityContextValues {
+	sc := SecurityContextValues{
+		RunAsNonRoot: copyBool(spec.RunAsNonRoot),
+		RunAsUser:    copyInt64(spec.RunAsUser),
+		RunAsGroup:   copyInt64(spec.RunAsGroup),
+		FSGroup:      copyInt64(spec.FSGroup),
+	}
+	if openShift {
+		return sc
+	}
+	uid := defaultUID
+	if sc.RunAsUser == nil {
+		v := defaultUID
+		sc.RunAsUser = &v
+	} else {
+		uid = *sc.RunAsUser
+	}
+	if sc.RunAsGroup == nil {
+		v := uid
+		sc.RunAsGroup = &v
+	}
+	if sc.FSGroup == nil {
+		v := uid
+		sc.FSGroup = &v
+	}
+	if sc.RunAsNonRoot == nil {
+		v := true
+		sc.RunAsNonRoot = &v
+	}
+	return sc
+}
+
+func copyBool(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	b := *v
+	return &b
+}
+
+func copyInt64(v *int64) *int64 {
+	if v == nil {
+		return nil
+	}
+	n := *v
+	return &n
+}
+
+// DatabaseCABundleEnabled reports whether the Gateway needs a merged DB CA bundle.
+func (d Desired) DatabaseCABundleEnabled() bool {
+	return d.GeneratePostgres || d.ExternalDBCAConfigMap != ""
+}
+
+// ValidateExternalDatabaseURL validates the external Postgres URL without
+// echoing credentials in errors.
+func ValidateExternalDatabaseURL(raw string) error {
+	if strings.TrimSpace(raw) != raw {
+		return fmt.Errorf("must not contain leading or trailing whitespace")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("must be a valid postgresql+asyncpg:// URL")
+	}
+	if u.Scheme != "postgresql+asyncpg" {
+		return fmt.Errorf("must use the postgresql+asyncpg:// scheme")
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("must include a database host")
+	}
+	if strings.Trim(u.Path, "/") == "" {
+		return fmt.Errorf("must include a database name in the URL path")
+	}
+	return nil
+}
+
+// ValidateStorageSizes rejects non-positive explicit storage sizes.
+func ValidateStorageSizes(d Desired) error {
+	check := func(field string, q resource.Quantity) error {
+		if q.Sign() <= 0 {
+			return fmt.Errorf("%s must be greater than zero", field)
+		}
+		return nil
+	}
+	if err := check("spec.storage.sessions.size", d.SessionsSize); err != nil {
+		return err
+	}
+	if err := check("spec.storage.proxyCache.size", d.ProxyCacheSize); err != nil {
+		return err
+	}
+	if d.GeneratePostgres {
+		if err := check("spec.database.postgres.storage.size", d.PostgresSize); err != nil {
+			return err
+		}
+	}
+	if d.Abbenay && d.AbbenayPersist {
+		if err := check("spec.abbenay.persistence.size", d.AbbenayPVCSize); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Image returns registry/apme-{component}:version.

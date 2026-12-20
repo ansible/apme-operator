@@ -32,7 +32,7 @@ func validatePVCStorage(kind, name string, existingSize, desiredSize corev1.Reso
 
 func (r *ApmeReconciler) applyPVC(ctx context.Context, owner *apmev1alpha1.Apme, desired *corev1.PersistentVolumeClaim) error {
 	existing := &corev1.PersistentVolumeClaim{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
+	err := r.reader().Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if apierrors.IsNotFound(err) {
 		return r.apply(ctx, owner, desired)
 	}
@@ -51,7 +51,7 @@ func (r *ApmeReconciler) applyPVC(ctx context.Context, owner *apmev1alpha1.Apme,
 
 func (r *ApmeReconciler) applyStatefulSetStorage(ctx context.Context, owner *apmev1alpha1.Apme, desired *appsv1.StatefulSet) error {
 	existing := &appsv1.StatefulSet{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
+	err := r.reader().Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if apierrors.IsNotFound(err) {
 		return r.apply(ctx, owner, desired)
 	}
@@ -77,7 +77,7 @@ func (r *ApmeReconciler) applyStatefulSetStorage(ctx context.Context, owner *apm
 	pvc := &corev1.PersistentVolumeClaim{}
 	// StatefulSet PVCs are named <volumeClaimTemplate>-<statefulset>-<ordinal>.
 	pvcName := templateName + "-" + existing.Name + "-0"
-	err = r.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: desired.Namespace}, pvc)
+	err = r.reader().Get(ctx, types.NamespacedName{Name: pvcName, Namespace: desired.Namespace}, pvc)
 	if apierrors.IsNotFound(err) {
 		desiredSize := desiredTM.Spec.Resources.Requests[corev1.ResourceStorage]
 		existingSize := existingTM.Spec.Resources.Requests[corev1.ResourceStorage]
@@ -122,7 +122,7 @@ func (r *ApmeReconciler) recreateStatefulSet(ctx context.Context, owner *apmev1a
 		return err
 	}
 	still := &appsv1.StatefulSet{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), still)
+	err := r.reader().Get(ctx, client.ObjectKeyFromObject(desired), still)
 	if err == nil {
 		return fmt.Errorf("waiting for StatefulSet %q to be deleted before applying the updated Postgres storage template", desired.Name)
 	}

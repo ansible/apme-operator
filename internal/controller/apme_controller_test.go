@@ -127,6 +127,8 @@ var _ = Describe("Apme Controller", func() {
 		Expect(err.Error()).To(ContainSubstring("spec.exposure.apiBaseURL"))
 		Expect(k8sClient.Get(ctx, nn, cr)).To(Succeed())
 		cr.Spec.Exposure.APIBaseURL = "https://api-headless.example.com"
+		cr.Spec.Exposure.Route.Enabled = false
+		cr.Spec.Exposure.Ingress.Enabled = true
 		Expect(k8sClient.Update(ctx, cr)).To(Succeed())
 		reconcileN(ctx, r, nn, 2)
 		dep := &appsv1.Deployment{}

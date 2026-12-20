@@ -208,11 +208,17 @@ func main() {
 	if _, err := mgr.GetRESTMapper().RESTMapping(gk, "v1"); err == nil {
 		hasRoute = true
 	}
+	hasSCC := false
+	sccGK := schema.GroupKind{Group: "security.openshift.io", Kind: "SecurityContextConstraints"}
+	if _, err := mgr.GetRESTMapper().RESTMapping(sccGK, "v1"); err == nil {
+		hasSCC = true
+	}
 	if err := (&controller.ApmeReconciler{
 		Client:      mgr.GetClient(),
 		APIReader:   mgr.GetAPIReader(),
 		Scheme:      mgr.GetScheme(),
 		HasRouteAPI: hasRoute,
+		OpenShift:   hasRoute || hasSCC,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Apme")
 		os.Exit(1)
