@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -177,4 +178,176 @@ func TestResolvePluginsConfigMap(t *testing.T) {
 	if got[0].ConfigMapName != "orgpolicy-data" || got[0].Port != 50100 {
 		t.Fatalf("got=%+v", got[0])
 	}
+}
+
+func TestValidateName(t *testing.T) {
+	valid := []string{"a", "apme", strings.Repeat("a", 43)}
+	for _, name := range valid {
+		if err := ValidateName(name); err != nil {
+			t.Errorf("ValidateName(%q) = %v, want nil", name, err)
+		}
+	}
+	invalid := []string{
+		strings.Repeat("a", 44),
+		strings.Repeat("a", 55),
+		strings.Repeat("a", 60),
+		strings.Repeat("a", 70),
+		"apme.prod",
+		"1apme",
+		"-apme",
+		"apme-",
+		"Apme",
+	}
+	for _, name := range invalid {
+		err := ValidateName(name)
+		if err == nil {
+			t.Errorf("ValidateName(%q) = nil, want error", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "metadata.name") {
+			t.Errorf("ValidateName(%q) error %q does not mention metadata.name", name, err)
+		}
+	}
+	err := ValidateName(strings.Repeat("a", 44))
+	if err == nil || !strings.Contains(err.Error(), "at most 43 characters") {
+		t.Errorf("ValidateName(44 chars) = %v, want length limit error naming 43 characters", err)
+	}
+}
+
+func TestRegistryNormalizationAndValidation(t *testing.T) {
+	d := From(&apmev1alpha1.Apme{
+		ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+		Spec: apmev1alpha1.ApmeSpec{
+			Image: apmev1alpha1.ImageSpec{Registry: "quay.io/ansible/"},
+		},
+	})
+	if d.Registry != "quay.io/ansible" {
+		t.Fatalf("Registry = %q, want normalized quay.io/ansible", d.Registry)
+	}
+	if got := d.Image("engine"); got != "quay.io/ansible/apme-engine:2026.12.2" {
+		t.Fatalf("Image(engine) = %q", got)
+	}
+	t.Setenv(APMEAllowedRegistriesEnv, "quay.io/ansible,quay.io/sclorg")
+	if err := ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
+		t.Fatalf("ValidateImages(normalized registry) = %v", err)
+	}
+
+	for _, valid := range []string{
+		"quay.io/ansible",
+		"registry.example.com:5000/team",
+		"localhost:5000",
+		"team/foo--bar",
+		"quay.io/team/foo--bar",
+		"quay.io/team__foo",
+		"quay.io/my_team/foo.bar/team__sub/a---b",
+	} {
+		if err := ValidateRegistry(valid); err != nil {
+			t.Errorf("ValidateRegistry(%q) = %v, want nil", valid, err)
+		}
+	}
+	invalid := []string{
+		"quay.io//ansible",
+		"https://quay.io/ansible",
+		"quay.io/ansible/",
+		" quay.io/ansible",
+		"quay.io/Ansible",
+		"quay.io/ansible:tag",
+		"registry..com",
+		"-bad.example.com",
+		"bad-.example.com",
+		".example.com/team",
+		"example.com./team",
+		"registry.example.com:abc/team",
+		"registry.example.com:0/team",
+		"registry.example.com:70000/team",
+		"registry.example.com:/team",
+		"quay.io/ansible/foo___bar",
+		"quay.io/ansible/foo..bar",
+		"quay.io/ansible/-foo",
+		"quay.io/ansible/foo-",
+	}
+	for _, registry := range invalid {
+		if err := ValidateRegistry(registry); err == nil {
+			t.Errorf("ValidateRegistry(%q) = nil, want error", registry)
+		}
+	}
+	if err := ValidateImages("quay.io/ansible/", "", "", nil); err == nil {
+		t.Fatal("ValidateImages accepted a trailing-slash registry directly")
+	}
+}
+
+func TestValidateImagesOnlyUsedComponents(t *testing.T) {
+	t.Setenv(APMEAllowedRegistriesEnv, "quay.io/ansible,quay.io/sclorg")
+
+	t.Run("disabled Abbenay ignores its image", func(t *testing.T) {
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+			Spec: apmev1alpha1.ApmeSpec{
+				Abbenay: apmev1alpha1.AbbenaySpec{Enabled: false, Image: "disallowed.example.com/abbenay:1"},
+			},
+		}
+		d := From(cr)
+		if d.AbbenayImage != "" {
+			t.Fatalf("disabled AbbenayImage = %q, want empty", d.AbbenayImage)
+		}
+		if err := ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
+			t.Fatalf("ValidateImages(disabled Abbenay) = %v", err)
+		}
+		if err := ValidateImages(d.Registry, d.PostgresImage, "disallowed.example.com/abbenay:1", d.Plugins); err == nil {
+			t.Fatal("ValidateImages did not reject a used disallowed Abbenay image")
+		}
+	})
+
+	t.Run("enabled Abbenay validates its image", func(t *testing.T) {
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+			Spec: apmev1alpha1.ApmeSpec{
+				Abbenay: apmev1alpha1.AbbenaySpec{Enabled: true, Image: "disallowed.example.com/abbenay:1"},
+			},
+		}
+		d := From(cr)
+		err := ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins)
+		if err == nil || !strings.Contains(err.Error(), "spec.abbenay.image") {
+			t.Fatalf("ValidateImages(enabled Abbenay) = %v, want allowlist error", err)
+		}
+	})
+
+	t.Run("external database ignores Postgres image", func(t *testing.T) {
+		cr := &apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+			Spec: apmev1alpha1.ApmeSpec{
+				Database: apmev1alpha1.DatabaseSpec{
+					ConnectionSecretRef: apmev1alpha1.SecretKeyRef{Name: "ext-db"},
+					Postgres:            apmev1alpha1.PostgresSpec{Image: "disallowed.example.com/postgres:1"},
+				},
+			},
+		}
+		d := From(cr)
+		if d.PostgresImage != "" || d.GeneratePostgres {
+			t.Fatalf("external PostgresImage = %q, GeneratePostgres=%v", d.PostgresImage, d.GeneratePostgres)
+		}
+		if err := ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
+			t.Fatalf("ValidateImages(external DB) = %v", err)
+		}
+		if err := ValidateImages(d.Registry, "disallowed.example.com/postgres:1", "", nil); err == nil {
+			t.Fatal("ValidateImages did not reject a used disallowed Postgres image")
+		}
+	})
+
+	t.Run("plugins are always validated", func(t *testing.T) {
+		d := From(&apmev1alpha1.Apme{
+			ObjectMeta: metav1.ObjectMeta{Name: "apme", Namespace: "ns"},
+			Spec: apmev1alpha1.ApmeSpec{
+				Plugins: []apmev1alpha1.PluginSpec{{Name: "orgpolicy", Image: "disallowed.example.com/plugin:1"}},
+			},
+		})
+		err := ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins)
+		if err == nil || !strings.Contains(err.Error(), "spec.plugins[orgpolicy].image") {
+			t.Fatalf("ValidateImages(plugin) = %v, want plugin allowlist error", err)
+		}
+		d.Plugins[0].Image = "quay.io/ansible/plugin:1"
+		if err := ValidateImages(d.Registry, d.PostgresImage, d.AbbenayImage, d.Plugins); err != nil {
+			t.Fatalf("ValidateImages(allowed plugin) = %v", err)
+		}
+	})
 }

@@ -29,7 +29,10 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Apme is the Schema for the apmes API.
+        description: |-
+          Apme is the Schema for the apmes API. metadata.name must be a lowercase DNS
+          label (no dots) of at most 43 characters so derived Service, StatefulSet, and
+          PVC names, hostnames, and labels remain valid.
         properties:
           apiVersion:
             description: |-
@@ -193,9 +196,13 @@ spec:
                             anyOf:
                             - type: integer
                             - type: string
+                            description: Size may be increased after creation when
+                              the storage class supports expansion.
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
                           storageClass:
+                            description: StorageClass is immutable after the PVC is
+                              created.
                             type: string
                         type: object
                       tls:
@@ -316,7 +323,8 @@ spec:
                 description: Image configures registry, pull policy, and pull secrets.
                 properties:
                   pullPolicy:
-                    description: PullPolicy defaults to IfNotPresent.
+                    description: PullPolicy defaults to IfNotPresent. Applies to APME
+                      containers and managed Postgres containers.
                     type: string
                   pullSecrets:
                     description: PullSecrets are imagePullSecrets on the APME and
@@ -339,8 +347,9 @@ spec:
                       x-kubernetes-map-type: atomic
                     type: array
                   registry:
-                    description: Registry defaults to quay.io/ansible. Images are
-                      {registry}/apme-{name}:{version}.
+                    description: |-
+                      Registry defaults to quay.io/ansible. Images are {registry}/apme-{name}:{version};
+                      trailing slashes are trimmed.
                     type: string
                 type: object
               networkPolicy:
@@ -476,27 +485,39 @@ spec:
                     pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                     type: string
                   proxyCache:
-                    description: PVCSpec is size + optional storage class.
+                    description: |-
+                      PVCSpec is size + optional storage class. Size may be increased after
+                      creation when the storage class supports expansion; shrinking and changing
+                      the storage class are rejected.
                     properties:
                       size:
                         anyOf:
                         - type: integer
                         - type: string
+                        description: Size may be increased after creation when the
+                          storage class supports expansion.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       storageClass:
+                        description: StorageClass is immutable after the PVC is created.
                         type: string
                     type: object
                   sessions:
-                    description: PVCSpec is size + optional storage class.
+                    description: |-
+                      PVCSpec is size + optional storage class. Size may be increased after
+                      creation when the storage class supports expansion; shrinking and changing
+                      the storage class are rejected.
                     properties:
                       size:
                         anyOf:
                         - type: integer
                         - type: string
+                        description: Size may be increased after creation when the
+                          storage class supports expansion.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       storageClass:
+                        description: StorageClass is immutable after the PVC is created.
                         type: string
                     type: object
                 type: object

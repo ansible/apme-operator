@@ -103,6 +103,10 @@ func secretEnv(name, secret, key string) corev1.EnvVar {
 // pod and re-runs init containers that copy TLS material.
 func StatefulSet(d resolve.Desired, checksum ...string) *appsv1.StatefulSet {
 	replicas := int32(1)
+	pullPolicy := d.PullPolicy
+	if pullPolicy == "" {
+		pullPolicy = corev1.PullIfNotPresent
+	}
 	labels := map[string]string{
 		"app.kubernetes.io/name":       "apme",
 		"app.kubernetes.io/instance":   d.Name,
@@ -146,7 +150,7 @@ func StatefulSet(d resolve.Desired, checksum ...string) *appsv1.StatefulSet {
 					InitContainers: []corev1.Container{{
 						Name:            "postgres-tls-perms",
 						Image:           d.PostgresImage,
-						ImagePullPolicy: corev1.PullIfNotPresent,
+						ImagePullPolicy: pullPolicy,
 						SecurityContext: containers.HardenedSecurityContext(),
 						Command: []string{"/bin/sh", "-c",
 							"cp /tls-src/tls.crt /tls-src/tls.key /certs/ && chmod 600 /certs/tls.key && chmod 644 /certs/tls.crt",
@@ -159,6 +163,7 @@ func StatefulSet(d resolve.Desired, checksum ...string) *appsv1.StatefulSet {
 					Containers: []corev1.Container{{
 						Name:            "postgres",
 						Image:           d.PostgresImage,
+						ImagePullPolicy: pullPolicy,
 						SecurityContext: containers.HardenedSecurityContext(),
 						Ports:           []corev1.ContainerPort{{Name: "postgres", ContainerPort: 5432}},
 						Env: []corev1.EnvVar{
