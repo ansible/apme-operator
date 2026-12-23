@@ -26,7 +26,7 @@ COPY --chown=1001:0 internal/ internal/
 RUN GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/main.go
 
 # UBI Minimal runtime for OpenShift (restricted-v2 / arbitrary UID).
-FROM registry.access.redhat.com/ubi9/ubi-minimal:9.9@sha256:47b58c9be571650bbf7007cd1a8249889cf72c0bfc2b01e62256284911d9d986
+FROM registry.access.redhat.com/ubi9/ubi-minimal:9.9@sha256:66d1fdeeb28ccb47a769750494fddba2b23ddbca7dc3958f67ede3ff1d501b3d
 WORKDIR /
 COPY --from=builder /opt/app-root/src/manager .
 USER 65532:65532
