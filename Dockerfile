@@ -2,7 +2,7 @@
 # Release and docker-buildx set TARGETARCH per platform (linux/amd64 + linux/arm64).
 # A bare `docker build` / `make docker-build` without PLATFORM uses the host arch only —
 # an amd64-only image will CrashLoop on ARM nodes (exec format error).
-FROM registry.access.redhat.com/ubi9/go-toolset:1.26.7@sha256:68d6b72cc3eb4c7975b2aca2451f6601c048c095d6b5fc2a310ce3df5ef2ada6 AS builder
+FROM registry.access.redhat.com/ubi9/go-toolset:9.9@sha256:b330e355bcb9e53e7f9f0f37cab8d67367a7849a7138b6c840bd67840a733109 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
