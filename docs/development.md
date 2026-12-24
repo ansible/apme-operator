@@ -133,6 +133,31 @@ cluster credentials) by deploying `install.yaml` or the OLM bundle, applying an
 Route admission, and confirming SCC-assigned securityContext fields remain
 unset in the operand pods.
 
+To test Route creation and the Deployment template that the operator generates
+when it discovers the SCC API, use a disposable [kind-ocp](https://github.com/stackrox/kind-ocp)
+cluster. Only the `openshift-api-crds` layer is needed. The suite builds the
+operator from the checkout. It does not test Route admission or SCC enforcement.
+
+```sh
+(
+  set -eu
+  cfg="$(mktemp)"
+  cat >"$cfg" <<EOF
+prefix: apme-e2e-$$
+profile: api
+profiles:
+  api:
+    layers: [openshift-api-crds]
+EOF
+  kind-ocp create --config "$cfg" --count 1
+  trap 'kind-ocp delete --config "$cfg"; unlink "$cfg"' EXIT
+  KIND_CLUSTER="apme-e2e-$$-1"
+  KUBECONFIG="$(kind-ocp kubeconfig "$KIND_CLUSTER" --config "$cfg")"
+  export KIND_CLUSTER KUBECONFIG
+  APME_OPENSHIFT_E2E=1 go test ./test/e2e -run TestE2E -count=1 -v -ginkgo.label-filter=openshift
+)
+```
+
 ## Release
 
 Operator releases are independent of APME image tags. Each operator release pins
