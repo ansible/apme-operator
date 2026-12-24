@@ -401,6 +401,61 @@ var _ = Describe("Manager", Ordered, func() {
 			}, 3*time.Minute, 2*time.Second).Should(Succeed(), "Apme status did not become Ready")
 		})
 	})
+
+	Context("OpenShift API branch", Label("openshift"), func() {
+		It("reconciles a Route and keeps SCC-managed fields unset", func() {
+			if os.Getenv("APME_OPENSHIFT_E2E") != "1" {
+				Skip("set APME_OPENSHIFT_E2E=1 on the disposable cluster with Route and SCC APIs")
+			}
+			By("creating a Route-enabled Apme CR with external database access")
+			ns := "apme-openshift"
+			_, err := runKubectl("create", "namespace", ns)
+			Expect(err).NotTo(HaveOccurred(), "Failed to create OpenShift test namespace")
+			DeferCleanup(func() {
+				_, _ = runKubectl("delete", "namespace", ns, "--ignore-not-found", "--wait=false")
+			})
+
+			dbSecret := ns + "-db"
+			Expect(applyManifest(fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: %s
+  namespace: %s
+stringData:
+  database-url: postgresql+asyncpg://apme:apme@db.example.com:5432/apme?sslmode=disable
+`, dbSecret, ns))).To(Succeed())
+
+			Expect(applyManifest(fmt.Sprintf(`apiVersion: apme.ansible.com/v1alpha1
+kind: Apme
+metadata:
+  name: apme-openshift
+  namespace: %s
+spec:
+  components:
+    ui: false
+  database:
+    connectionSecretRef:
+      name: %s
+  exposure:
+    apiBaseURL: https://apme-openshift.apps.example.com
+    route:
+      enabled: true
+`, ns, dbSecret))).To(Succeed())
+
+			By("waiting for the controller to create the workload and Route")
+			Eventually(func(g Gomega) {
+				out, err := runKubectl("get", "deployment", "apme-openshift", "-n", ns, "-o", podSecurityJSONPath)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.Split(out, " ")).To(Equal([]string{"", "", "", "", "false"}),
+					"only automountServiceAccountToken should have a value")
+			}, 2*time.Minute, 2*time.Second).Should(Succeed())
+			Eventually(func(g Gomega) {
+				out, err := runKubectl("get", "route", "apme-openshift-api", "-n", ns, "-o", "jsonpath={.spec.host}")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(out)).To(Equal("apme-openshift.apps.example.com"))
+			}, 2*time.Minute, 2*time.Second).Should(Succeed())
+		})
+	})
 })
 
 const (
